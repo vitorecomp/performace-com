@@ -234,7 +234,13 @@ def build_unit(
         st_lg_cpu = mean_non_null([series_lg_cpu[i] for i in hold_indices])
 
         clients = int(drv_stage["clients"])
-        offered_rps = (clients / (think_time_ms / 1000.0)) if think_time_ms > 0 else None
+        raw_actual_tt = drv_stage.get("think_time_ms_actual")
+        stage_think_ms = (
+            float(raw_actual_tt)
+            if raw_actual_tt is not None and float(raw_actual_tt) > 0.0
+            else think_time_ms
+        )
+        offered_rps = (clients / (stage_think_ms / 1000.0)) if stage_think_ms > 0 else None
 
         st_lat = dict(drv_stage.get("latency_ms") or {})
         p99_val = st_lat.get("p99")

@@ -678,3 +678,55 @@ def test_saturated_empty_e_is_false() -> None:
     ])
     assert unit["validity"]["saturated"] is False
     assert "not_saturated" in unit["validity"]["warnings"]
+
+
+def test_offered_rps_prefers_think_time_ms_actual_with_fallback() -> None:
+    ts_points = [98.0, 100.0, 102.0, 104.0, 106.0]
+    host_raw = _linear_host_raw(ts_points)
+    intervals = [
+        _make_interval(0.0, 2.0, 100.0, 1, "hold", 500, 25_000.0, p99=10.0),
+        _make_interval(2.0, 4.0, 102.0, 2, "hold", 1000, 40_000.0, p99=15.0),
+    ]
+    driver_summary = {
+        "load_started_ts": 100.0,
+        "stages": [
+            {
+                "stage": 1,
+                "clients": 500,
+                "duration_s": 2,
+                "measured_s": 2.0,
+                "requests": 50_000,
+                "ok": 50_000,
+                "errors": {},
+                "error_rate": 0.0,
+                "rps": 25_000.0,
+                "think_time_ms_actual": 12.5,
+                "latency_ms": {"p99": 10.0},
+            },
+            {
+                "stage": 2,
+                "clients": 1000,
+                "duration_s": 2,
+                "measured_s": 2.0,
+                "requests": 80_000,
+                "ok": 80_000,
+                "errors": {},
+                "error_rate": 0.0,
+                "rps": 40_000.0,
+                "latency_ms": {"p99": 15.0},
+            },
+        ],
+    }
+    unit = build_unit(
+        _base_meta(),
+        driver_summary,
+        intervals,
+        host_raw,
+        _base_scenario(think_time_ms=10),
+        sut_vcpus=4,
+        strict=True,
+    )
+    # Stage 1 uses think_time_ms_actual = 12.5 ms -> 500 / 0.0125 = 40_000.0
+    assert unit["stages"][0]["offered_rps"] == pytest.approx(40_000.0)
+    # Stage 2 falls back to scenario think_time_ms = 10 ms -> 1000 / 0.01 = 100_000.0
+    assert unit["stages"][1]["offered_rps"] == pytest.approx(100_000.0)
