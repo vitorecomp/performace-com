@@ -283,3 +283,19 @@ def test_rejects_warmup_with_nonzero_stage(tmp_path: Path) -> None:
     _write_pair(tmp_path, summary, intervals)
     with pytest.raises(DriverValidationError, match="must be 0 when phase == 'warmup'"):
         validate_driver_output(tmp_path)
+
+
+def test_accepts_and_validates_think_time_ms_actual(tmp_path: Path) -> None:
+    summary, intervals = _valid_outputs()
+    summary["stages"][0]["think_time_ms_actual"] = 10.012
+    _write_pair(tmp_path, summary, intervals)
+    validate_driver_output(tmp_path)
+
+    summary["stages"][0]["think_time_ms_actual"] = None
+    _write_pair(tmp_path, summary, intervals)
+    validate_driver_output(tmp_path)
+
+    summary["stages"][0]["think_time_ms_actual"] = -1.0
+    _write_pair(tmp_path, summary, intervals)
+    with pytest.raises(DriverValidationError, match="think_time_ms_actual"):
+        validate_driver_output(tmp_path)

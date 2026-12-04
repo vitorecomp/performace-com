@@ -584,11 +584,99 @@ fn proof_5_think_time_rate_matches_closed_loop_formula() {
     );
 
     println!(
-        "[PROOF 5 think time] clients=20 think_ms=45 mean_lat_ms={mean_lat_ms:.2} expected_rps={expected_rps:.2} achieved_rps={:.2} rel_err={:.2}%",
+        "[PROOF 5 think time] clients=20 think_ms=45 mean_lat_ms={mean_lat_ms:.2} expected_rps={expected_rps:.2} achieved_rps={:.2} rel_err={:.2}% think_actual={:?}ms",
         st.rps,
-        rel_err * 100.0
+        rel_err * 100.0,
+        st.think_time_ms_actual
     );
     let _ = fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn proof_6_think_time_10ms_compensated_within_1_pct_and_closed_loop() {
+    // Part A: Fast server with think_time_ms = 10.0 and 10% jitter -> actual mean think time
+    // must be within 1% of 10.0 ms, and achieved RPS must match closed-loop formula tightly.
+    let fast_srv = spawn_server(ServerMode::FixedOk {
+        body: b"Hello, world!".to_vec(),
+        delay: Duration::ZERO,
+    });
+    let out_fast = unique_out_dir("think-10ms-fast");
+    let mut cfg = base_config(fast_srv.addr, out_fast.clone());
+    cfg.warmup = Some(WarmupConfig {
+        clients: 16,
+        duration_s: 0.5,
+    });
+    cfg.stages = vec![StageConfig {
+        clients: 16,
+        duration_s: 3.5,
+    }];
+    cfg.settle_s = 0.5;
+    cfg.interval_s = 1.0;
+    cfg.think_time_ms = 10.0;
+    cfg.think_time_jitter = 0.1;
+    cfg.threads = 4;
+    cfg.seed = 42;
+
+    let sum_fast = engine::run(cfg, None).unwrap();
+    let st = &sum_fast.stages[0];
+    let actual = st
+        .think_time_ms_actual
+        .expect("think_time_ms_actual must be reported when think_time_ms > 0");
+    let think_err = (actual - 10.0).abs() / 10.0;
+    assert!(
+        think_err < 0.01,
+        "think_time_ms_actual ({actual:.3} ms) deviates from 10.0 ms by {:.2}% (limit 1%)",
+        think_err * 100.0
+    );
+    let mean_lat = st.latency_ms.mean.unwrap();
+    let expected_rps = 16.0 / ((actual + mean_lat) / 1000.0);
+    let rps_err = (st.rps - expected_rps).abs() / expected_rps;
+    assert!(
+        rps_err < 0.03,
+        "achieved rps {:.1} deviates from closed-loop {:.1} by {:.2}%",
+        st.rps,
+        expected_rps,
+        rps_err * 100.0
+    );
+    println!(
+        "[PROOF 6a 10ms think] target=10.0ms actual={actual:.3}ms err={:.3}% mean_lat={mean_lat:.3}ms achieved_rps={:.1} expected_rps={expected_rps:.1}",
+        think_err * 100.0,
+        st.rps
+    );
+    let _ = fs::remove_dir_all(&out_fast);
+
+    // Part B: Slow server (25 ms delay) with think_time_ms = 10.0 -> proves compensation
+    // NEVER subtracts server latency (remains strictly closed-loop: think_time_ms_actual ~= 10 ms).
+    let slow_srv = spawn_server(ServerMode::FixedOk {
+        body: b"slow".to_vec(),
+        delay: Duration::from_millis(25),
+    });
+    let out_slow = unique_out_dir("think-10ms-slow");
+    let mut cfg_slow = base_config(slow_srv.addr, out_slow.clone());
+    cfg_slow.stages = vec![StageConfig {
+        clients: 12,
+        duration_s: 3.0,
+    }];
+    cfg_slow.settle_s = 0.5;
+    cfg_slow.interval_s = 1.0;
+    cfg_slow.think_time_ms = 10.0;
+    cfg_slow.think_time_jitter = 0.0;
+    cfg_slow.threads = 2;
+
+    let sum_slow = engine::run(cfg_slow, None).unwrap();
+    let st_slow = &sum_slow.stages[0];
+    let actual_slow = st_slow.think_time_ms_actual.expect("think_time_ms_actual present");
+    let slow_think_err = (actual_slow - 10.0).abs() / 10.0;
+    assert!(
+        slow_think_err < 0.01,
+        "under 25ms server latency, think_time_ms_actual ({actual_slow:.3}ms) must stay within 1% of 10ms"
+    );
+    println!(
+        "[PROOF 6b 10ms think + 25ms server] actual_think={actual_slow:.3}ms err={:.3}% rps={:.1}",
+        slow_think_err * 100.0,
+        st_slow.rps
+    );
+    let _ = fs::remove_dir_all(&out_slow);
 }
 
 #[test]

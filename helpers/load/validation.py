@@ -109,6 +109,9 @@ def _validate_stage(st: Any, expected_stage: int) -> tuple[int, int, float, dict
     if not _is_num(st["rps"]) or float(st["rps"]) < 0 or abs(float(st["rps"]) - exp_rps) > max(0.1, 1e-2 * exp_rps):
         _fail(f"{ctx}.rps ({st['rps']}) inconsistent with ok/measured_s ({exp_rps:.3f})")
     _check_latency_dict(st["latency_ms"], ok_count=st["ok"], ctx=ctx)
+    if "think_time_ms_actual" in st and st["think_time_ms_actual"] is not None:
+        if not _is_num(st["think_time_ms_actual"]) or float(st["think_time_ms_actual"]) < 0.0:
+            _fail(f"{ctx}.think_time_ms_actual must be null or a non-negative finite number")
     return st["requests"], st["ok"], float(st["measured_s"]), {k: st["errors"][k] for k in REQUIRED_ERROR_KEYS}
 
 

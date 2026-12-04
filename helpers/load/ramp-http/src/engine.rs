@@ -325,6 +325,7 @@ pub fn run(config: Config, metrics_addr: Option<&str>) -> Result<SummaryRecord, 
             rps,
             bytes_in: merged.bytes_in,
             latency_ms: LatencyMs::from_histogram(&merged.hist),
+            think_time_ms_actual: merged.mean_think_time_ms(),
         });
     }
 
@@ -608,6 +609,11 @@ async fn run_client(
     let mut conn: Option<(TcpStream, bool)> = None;
     let mut buf = vec![0u8; 8192];
     let mut backoff_ms = 0u64;
+    // Closed-loop sleep-overshoot accumulator (microseconds). Tracks only
+    // (actual_sleep - target_sleep) — never request latency — so tokio's 1 ms
+    // timer-wheel rounding and OS wakeup slack cancel out in the mean.
+    let mut think_debt_us = 0.0_f64;
+    let base_think_us = (cfg.think_time_ms * 1000.0).max(0.0);
 
     loop {
         if *global_stop.borrow() || *client_stop.borrow() || state.borrow().stop_issuing {
@@ -756,14 +762,24 @@ async fn run_client(
         }
 
         if cfg.think_time_ms > 0.0 {
-            let sleep_us = rng.sample_think_time_us(cfg.think_time_ms, cfg.think_time_jitter);
-            if sleep_us > 0 {
+            let target_us =
+                rng.sample_think_time_us(cfg.think_time_ms, cfg.think_time_jitter) as f64;
+            let adjusted_us = (target_us - think_debt_us).max(0.0).round() as u64;
+            let sleep_start = Instant::now();
+            if adjusted_us > 0 {
                 tokio::select! {
                     biased;
                     _ = global_stop.wait_for(|&s| s) => break,
                     _ = client_stop.wait_for(|&s| s) => break,
-                    _ = tokio::time::sleep(Duration::from_micros(sleep_us)) => {}
+                    _ = tokio::time::sleep(Duration::from_micros(adjusted_us)) => {}
                 }
+            }
+            let actual_us = sleep_start.elapsed().as_micros() as u64;
+            think_debt_us = (think_debt_us + (actual_us as f64 - target_us))
+                .clamp(-base_think_us, base_think_us);
+            let mut st = state.borrow_mut();
+            if st.in_hold {
+                st.stage.record_think_time(actual_us);
             }
         }
     }
