@@ -43,3 +43,9 @@ resource "google_storage_bucket_iam_member" "vm_bus_access" {
   role   = "roles/storage.objectAdmin"
   member = "serviceAccount:${google_service_account.vm.email}"
 }
+
+# Wait briefly for IAM and service-account propagation before VMs attach the account.
+resource "time_sleep" "wait_iam_propagation" {
+  depends_on      = [google_storage_bucket_iam_member.vm_bus_access]
+  create_duration = var.iam_propagation_wait
+}

@@ -13,7 +13,11 @@ from typing import Any
 from helpers.common.errors import BenchError
 from helpers.runner.gcp.cleanup import SweepResult, audit_leftovers, sweep
 from helpers.runner.gcp.client import CloudClient, GcloudClient
-from helpers.runner.gcp.placement import provision_with_failover
+from helpers.runner.gcp.placement import (
+    DEFAULT_TRANSIENT_BACKOFF_S,
+    DEFAULT_TRANSIENT_RETRIES,
+    provision_with_failover,
+)
 from helpers.runner.gcp.preflight import run_preflight
 from helpers.runner.gcp.pricing import (
     PRICING_BASIS,
@@ -42,6 +46,9 @@ from helpers.runner.provider import (
     SuperviseRequest,
     SuperviseResult,
 )
+
+
+BOOT_AND_BUILD_ALLOWANCE_S = 300.0
 
 
 def _utc_now() -> str:
@@ -82,8 +89,8 @@ def _estimate_job_duration_s(job: Mapping[str, Any]) -> float:
         total += float(warmup.get("duration_s") or 0)
         total += sum(float(st.get("duration_s") or 0) for st in stages if isinstance(st, Mapping))
         total += float(scen.get("cooldown_s") or 0)
-    # Include a modest allowance for VM boot/container build when estimating cost.
-    return total + 180.0
+    # Include a stated allowance for VM boot, container runtime setup, and builds.
+    return total + BOOT_AND_BUILD_ALLOWANCE_S
 
 
 def _instances_from_tf_outputs(
@@ -186,6 +193,8 @@ class GcpProvider:
         poll_s: float = DEFAULT_POLL_S,
         heartbeat_timeout_s: float = DEFAULT_HEARTBEAT_TIMEOUT_S,
         backoff_s: float = 15.0,
+        transient_retries: int = DEFAULT_TRANSIENT_RETRIES,
+        transient_backoff_s: float = DEFAULT_TRANSIENT_BACKOFF_S,
         max_placement_rounds: int = 0,
         max_preemptions: int = 10,
         clock_fn: Callable[[], float] = time.monotonic,
@@ -197,11 +206,16 @@ class GcpProvider:
         self._poll_s = poll_s
         self._heartbeat_timeout_s = heartbeat_timeout_s
         self._backoff_s = backoff_s
+        self._transient_retries = transient_retries
+        self._transient_backoff_s = transient_backoff_s
         self._max_placement_rounds = max_placement_rounds
         self._max_preemptions = max_preemptions
         self._clock_fn = clock_fn
         self._wall_fn = wall_fn
         self._sleep_fn = sleep_fn
+        self._last_hosts: dict[str, HostInstance] = {}
+        self._last_epoch: int = 1
+        self._last_project: str | None = None
 
     def _get_tf(self, log: Any = None) -> TerraformRunner:
         if self._tf_runner is not None:
@@ -272,6 +286,7 @@ class GcpProvider:
                 "required_vcpus": report.required_vcpus,
                 "pricing_basis": snapshot.basis if snapshot is not None else PRICING_BASIS,
                 "pricing_date": snapshot.effective_date if snapshot is not None else None,
+                "boot_and_build_allowance_s": BOOT_AND_BUILD_ALLOWANCE_S,
             },
         )
 
@@ -324,6 +339,8 @@ class GcpProvider:
             verbose=req.verbose,
             max_rounds=self._max_placement_rounds,
             backoff_s=self._backoff_s,
+            transient_retries=self._transient_retries,
+            transient_backoff_s=self._transient_backoff_s,
             deadline_monotonic=deadline,
             sleep_fn=self._sleep_fn,
             clock_fn=self._clock_fn,
@@ -337,6 +354,9 @@ class GcpProvider:
             default_zone=placement.zone,
             default_provisioning=req.preflight.provisioning,
         )
+        self._last_hosts = dict(hosts)
+        self._last_epoch = 1
+        self._last_project = project_id
 
         return ProvisionResult(
             run_id=req.run_id,
@@ -432,6 +452,8 @@ class GcpProvider:
                 avoid_zone=prev_zone,
                 max_rounds=self._max_placement_rounds,
                 backoff_s=self._backoff_s,
+                transient_retries=self._transient_retries,
+                transient_backoff_s=self._transient_backoff_s,
                 deadline_monotonic=deadline,
                 sleep_fn=self._sleep_fn,
                 clock_fn=self._clock_fn,
@@ -442,6 +464,8 @@ class GcpProvider:
                 default_zone=placement.zone,
                 default_provisioning=provisioning,
             )
+            self._last_hosts = dict(current_hosts)
+            self._last_epoch = next_epoch
             state["epoch"] = next_epoch
             state["preemptions"] = int(state["preemptions"]) + 1
             state["zone"] = placement.zone
@@ -463,6 +487,7 @@ class GcpProvider:
                 initial_epoch=initial_epoch,
                 replace_hosts=_replace_hosts,
                 pricing=pricing,
+                run_id=req.run_id,
                 budget_usd=req.budget_usd,
                 run_timeout_s=req.run_timeout_s,
                 poll_s=self._poll_s,
@@ -527,6 +552,105 @@ class GcpProvider:
                 hint=exc.hint,
                 failed_payload=failed_payload,
             )
+
+    def collect_diagnostics(
+        self,
+        req_or_work_dir: Any,
+        bus: Any = None,
+        *,
+        project: str | None = None,
+        provision: ProvisionResult | None = None,
+        hosts: Mapping[str, HostInstance] | None = None,
+        log: Any = None,
+    ) -> list[Path]:
+        """Save GCE serial console output for any host that never wrote a heartbeat.
+
+        Accepts either a ``DiagnosticsRequest`` (from ``lifecycle.py``) or a direct
+        ``work_dir: Path``. Never raises so destroy is never blocked.
+        """
+        if isinstance(req_or_work_dir, Path):
+            work_dir = req_or_work_dir
+            active_bus = bus
+            project_id = project
+            prov = provision
+            explicit_hosts = hosts
+            logger = log
+        else:
+            work_dir = Path(getattr(req_or_work_dir, "work_dir"))
+            active_bus = getattr(req_or_work_dir, "bus", bus)
+            project_id = getattr(req_or_work_dir, "project", project)
+            prov = getattr(req_or_work_dir, "provision", provision)
+            explicit_hosts = getattr(req_or_work_dir, "hosts", hosts)
+            logger = getattr(req_or_work_dir, "log", log)
+
+        if not project_id:
+            project_id = self._last_project
+        if not project_id:
+            meta_path = work_dir / "tf" / "run_meta.json"
+            if meta_path.is_file():
+                try:
+                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    if isinstance(meta, dict):
+                        project_id = str(meta.get("project_id") or "") or None
+                except (OSError, json.JSONDecodeError):
+                    pass
+
+        host_map: dict[str, HostInstance] = {}
+        if explicit_hosts:
+            host_map = dict(explicit_hosts)
+        elif self._last_hosts:
+            host_map = dict(self._last_hosts)
+        elif prov is not None and prov.hosts:
+            host_map = dict(prov.hosts)
+
+        if not project_id or not host_map:
+            return []
+
+        active_epoch = self._last_epoch if self._last_hosts else (prov.epoch if prov else 1)
+        logs_dir = work_dir / "logs"
+        saved: list[Path] = []
+
+        for role, host in sorted(host_map.items()):
+            if not host.name or not host.zone:
+                continue
+            hb: Any = None
+            if active_bus is not None:
+                try:
+                    hb = active_bus.get_json(f"heartbeat/{role}.json")
+                except Exception:
+                    hb = None
+            if hb is None:
+                disk_hb = work_dir / "bus" / "heartbeat" / f"{role}.json"
+                if disk_hb.is_file():
+                    try:
+                        hb = json.loads(disk_hb.read_text(encoding="utf-8"))
+                    except (OSError, json.JSONDecodeError):
+                        hb = None
+
+            # Skip serial console capture if this host already wrote a heartbeat for active_epoch.
+            if isinstance(hb, Mapping):
+                hb_epoch = hb.get("epoch")
+                if hb_epoch is None or int(hb_epoch) >= active_epoch:
+                    continue
+
+            try:
+                serial_text = self._client.get_serial_port_output(
+                    project_id, host.zone, host.name, port=1
+                )
+                logs_dir.mkdir(parents=True, exist_ok=True)
+                out_path = logs_dir / f"serial-{role}.log"
+                body = (
+                    serial_text
+                    if serial_text
+                    else f"(no serial port 1 output returned for {host.name} in {host.zone})\n"
+                )
+                out_path.write_text(body, encoding="utf-8")
+                saved.append(out_path)
+            except Exception as exc:
+                if logger is not None and hasattr(logger, "warning"):
+                    logger.warning("Failed to capture serial console for %s: %s", host.name, exc)
+
+        return saved
 
     def destroy(self, req: DestroyRequest) -> DestroyResult:
         """Idempotently destroy Terraform state for run_id and audit leftovers."""

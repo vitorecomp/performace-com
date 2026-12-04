@@ -9,8 +9,9 @@ output "bucket_url" {
 }
 
 output "service_account_email" {
-  description = "Email of the least-privilege per-run VM service account."
+  description = "Email of the least-privilege per-run VM service account (ready after IAM wait)."
   value       = google_service_account.vm.email
+  depends_on  = [time_sleep.wait_iam_propagation]
 }
 
 output "service_account_id" {

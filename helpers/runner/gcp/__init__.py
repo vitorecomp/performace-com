@@ -24,7 +24,12 @@ from helpers.runner.gcp.pricing import (
     load_pricing_snapshot,
     update_pricing_snapshot,
 )
-from helpers.runner.gcp.provider import GcpProvider, make_bucket_name, sweep_project
+from helpers.runner.gcp.provider import (
+    BOOT_AND_BUILD_ALLOWANCE_S,
+    GcpProvider,
+    make_bucket_name,
+    sweep_project,
+)
 from helpers.runner.gcp.supervise import (
     BudgetExceededError,
     EpochInfo,
@@ -34,6 +39,7 @@ from helpers.runner.gcp.supervise import (
 from helpers.runner.gcp.terraform import StagedTerraform, TerraformError, TerraformRunner
 
 __all__ = [
+    "BOOT_AND_BUILD_ALLOWANCE_S",
     "BudgetExceededError",
     "CloudClient",
     "EpochInfo",
