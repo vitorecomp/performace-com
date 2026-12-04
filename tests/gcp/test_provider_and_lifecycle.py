@@ -539,17 +539,28 @@ def test_destroy_is_idempotent_and_loud_on_failure_or_leftovers(tmp_path: Path) 
     assert res2.ok is True
     assert len(destroy_calls) == 1  # idempotent: did not re-run destroy on empty state
 
-    # 3. Loud failure when terraform destroy fails AND still reports audit leftovers
+    # 3. Loud failure when terraform destroy fails AND leftover remains (assume_yes=False skips auto-sweep)
     (staged.root_dir / "terraform.tfstate").write_text(json.dumps({"resources": [{"type": "google_compute_network"}]}))
     client.networks = [{"name": f"perfbench-{RUN_ID}-vpc", "description": f"perfbench run {RUN_ID} vpc"}]
     fail_destroy = True
 
-    res3 = provider.destroy(DestroyRequest(repo_root=REPO_ROOT, run_id=RUN_ID, work_dir=work_dir))
+    res3 = provider.destroy(
+        DestroyRequest(repo_root=REPO_ROOT, run_id=RUN_ID, work_dir=work_dir, assume_yes=False)
+    )
     assert res3.ok is False
     assert "CRITICAL" in (res3.error or "")
     assert "./bench sweep" in (res3.hint or "")
     assert len(res3.leftovers) == 1
     assert res3.leftovers[0].name == f"perfbench-{RUN_ID}-vpc"
+
+    # 4. With assume_yes=True, failed terraform destroy triggers run-scoped fallback sweep
+    res4 = provider.destroy(
+        DestroyRequest(repo_root=REPO_ROOT, run_id=RUN_ID, work_dir=work_dir, assume_yes=True)
+    )
+    assert res4.ok is False  # Terraform failure still reported honestly
+    assert "CRITICAL" in (res4.error or "")
+    assert res4.leftovers == ()  # fallback sweep removed the leftover and re-audit confirmed 0
+    assert f"sweep:network:perfbench-{RUN_ID}-vpc" in res4.destroyed
 
 
 def test_supervise_stale_heartbeat_triggers_epoch_and_failed_status_stops(tmp_path: Path) -> None:

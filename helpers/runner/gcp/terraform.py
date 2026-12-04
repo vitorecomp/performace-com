@@ -10,6 +10,7 @@ through the Google provider itself.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -75,6 +76,22 @@ def _ignore_tf_runtime(_src: str, names: list[str]) -> set[str]:
         if name == ".terraform" or name.endswith(".tfstate") or ".tfstate." in name:
             ignored.add(name)
     return ignored
+
+
+def _supports_kwarg(fn: Callable[..., Any], name: str) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param.name == name and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
 
 
 class TerraformRunner:
@@ -168,12 +185,14 @@ class TerraformRunner:
     ) -> CmdResult:
         env = self._build_env()
         cmd = ["terraform", f"-chdir={root_dir}", *args]
-        res = self._run(
-            cmd,
-            timeout_s=self._timeout_s,
-            env=env,
-            check=False,
-        )
+        run_kwargs: dict[str, Any] = {
+            "timeout_s": self._timeout_s,
+            "env": env,
+            "check": False,
+        }
+        if action == "destroy" and _supports_kwarg(self._run, "start_new_session"):
+            run_kwargs["start_new_session"] = True
+        res = self._run(cmd, **run_kwargs)
         combined = strip_ansi(
             "\n".join(part for part in (res.stdout.rstrip(), res.stderr.rstrip()) if part)
         )

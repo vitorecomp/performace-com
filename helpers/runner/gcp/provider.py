@@ -743,9 +743,25 @@ class GcpProvider:
 
         leftovers: list[LeftoverResource] = []
         audit_error: str | None = None
+        sweep_errors: list[str] = []
         if project_id:
             try:
                 owned = audit_leftovers(self._client, project_id, run_id=req.run_id)
+                if owned and req.assume_yes:
+                    sweep_res = sweep(self._client, project_id, run_id=req.run_id, delete=True)
+                    for item in sweep_res.deleted:
+                        destroyed.append(f"sweep:{item.kind}:{item.name}")
+                    sweep_errors.extend(sweep_res.errors)
+                    if req.log is not None:
+                        names = ", ".join(item.describe() for item in sweep_res.deleted)
+                        req.log.warning(
+                            "Fallback sweep for run %s deleted %d leftover resource(s)%s%s.",
+                            req.run_id,
+                            len(sweep_res.deleted),
+                            f": {names}" if names else "",
+                            f" ({len(sweep_res.errors)} error(s))" if sweep_res.errors else "",
+                        )
+                    owned = audit_leftovers(self._client, project_id, run_id=req.run_id)
                 leftovers = [
                     LeftoverResource(
                         kind=item.kind,
@@ -755,10 +771,12 @@ class GcpProvider:
                     )
                     for item in owned
                 ]
+                if not leftovers and not sweep_errors and req.log is not None:
+                    req.log.info("Cleanup audit: 0 leftover resource(s) for run %s.", req.run_id)
             except Exception as exc:
                 audit_error = f"Cleanup audit failed for project {project_id}: {exc}"
 
-        errors = [e for e in (destroy_error, audit_error) if e]
+        errors = [e for e in (destroy_error, *sweep_errors, audit_error) if e]
         if leftovers and not destroy_error:
             errors.append(
                 f"Cleanup audit found {len(leftovers)} leftover resource(s) for run {req.run_id}."

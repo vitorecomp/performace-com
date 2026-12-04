@@ -742,7 +742,8 @@ with `"runs": []`.
   saved under `.bench_work/runs/<run_id>/bus/`, plus serial console output to
   `logs/serial-<role>.log` for hosts without a heartbeat) and destroy (always:
   on success, failure, Ctrl-C, SIGTERM and SIGHUP; further signals during
-  destroy are ignored with a notice)**, cleanup audit, normalize (also usable
+  destroy are ignored with a notice, and `terraform destroy` runs in its own
+  process session so terminal signals cannot abort it)**, cleanup audit, normalize (also usable
   from disk via `./bench collect <run_id>`), register, report, commit.
   `--keep-infra` skips the destroy and says so loudly.
 - Terraform output is hidden unless `-v`; full logs are in
@@ -803,8 +804,14 @@ with `"runs": []`.
 
 ### 14.3 Cleanup
 
-`destroy` is idempotent and safe to call at any time. After it, the **cleanup
-audit** lists what is left of the run. `sweep` does the same for every run.
+`destroy` is idempotent and safe to call at any time; `terraform destroy` runs
+in an isolated process session (`start_new_session=True`) so terminal signals
+cannot abort teardown. After it, the **cleanup audit** lists what is left of the
+run; when confirmed (`assume_yes=True`, including automatic teardown and
+`./bench destroy --yes`) and verified run-scoped leftovers remain, `destroy`
+automatically runs a run-scoped fallback `sweep` and re-audits to verify 0
+remain, logging an INFO confirmation line when the final audit is clean. `sweep`
+does the same for every run.
 
 A resource counts as ours only when **both** hold: its name starts with
 `perfbench-` (or it is a service account whose id starts with `pb-`), **and** it

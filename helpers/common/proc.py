@@ -82,6 +82,7 @@ def run(
     log: logging.Logger | None = None,
     log_file: Path | None = None,
     redact: Sequence[str] = (),
+    start_new_session: bool = False,
 ) -> CmdResult:
     """Run cmd with a mandatory finite timeout and capture stdout/stderr."""
     args = tuple(str(part) for part in cmd)
@@ -109,6 +110,7 @@ def run(
             capture_output=True,
             timeout=timeout_s,
             errors="replace",
+            start_new_session=start_new_session,
         )
     except subprocess.TimeoutExpired as exc:
         duration_s = time.monotonic() - start

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -146,3 +147,17 @@ def test_proc_run_capture_redaction_and_timeout(tmp_path: Path) -> None:
     with pytest.raises(SubprocessError):
         proc.run(["nonexistent-binary-perfbench-test"], timeout_s=5.0)
     assert "=== $ " in log_file.read_text(encoding="utf-8")
+
+
+def test_proc_run_start_new_session() -> None:
+    parent_sid = os.getsid(0)
+    script = "import os; print(os.getpid(), os.getsid(0), os.getpgrp())"
+
+    same = proc.run([sys.executable, "-c", script], timeout_s=10.0, start_new_session=False)
+    _, same_sid, _ = (int(tok) for tok in same.stdout.strip().split())
+    assert same_sid == parent_sid
+
+    isolated = proc.run([sys.executable, "-c", script], timeout_s=10.0, start_new_session=True)
+    iso_pid, iso_sid, iso_pgrp = (int(tok) for tok in isolated.stdout.strip().split())
+    assert iso_sid != parent_sid
+    assert iso_sid == iso_pid == iso_pgrp
