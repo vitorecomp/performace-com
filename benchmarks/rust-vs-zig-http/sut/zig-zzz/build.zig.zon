@@ -1,0 +1,17 @@
+.{
+    .name = .zig_zzz_sut,
+    .version = "0.1.0",
+    .fingerprint = 0x7fc631e14c0c6d86,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .zzz = .{
+            .url = "git+https://github.com/tardy-org/zzz?ref=v0.3.3#56bae659fd69f1cbd4201fb552f5adae4c51fd9c",
+            .hash = "zzz-0.3.3-4HoaJlJUAgCw2_i0zpvhMo5T5Oz9KGjtNrmep0GjyXUM",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

@@ -13,14 +13,14 @@ Kept by hand. A row moves to the right only when someone has actually run it.
 
 | Area | Written | Exercised locally | Exercised in CI | Exercised on GCP |
 |---|---|---|---|---|
-| Manifest, validation, job resolution | no | no | no | n/a |
-| Agents and bus (file backend) | no | no | no | n/a |
-| Bus (GCS backend) | no | n/a | n/a | no |
-| `ramp-http` load driver | no | no | no | no |
+| Manifest, validation, job resolution | yes | yes | no | n/a |
+| Agents and bus (file backend) | yes | yes | no | n/a |
+| Bus (GCS backend) | yes | n/a | n/a | no |
+| `ramp-http` load driver | yes | yes | no | no |
 | `k6` and `custom` drivers | no | no | no | no |
-| Telemetry and normalization | no | no | no | no |
-| Reports, READMEs, site | no | no | no | n/a |
-| Terraform, placement, cleanup | no | n/a | no | no |
+| Telemetry and normalization | yes | yes | no | no |
+| Reports, READMEs, site | yes | yes | no | n/a |
+| Terraform, placement, cleanup | yes | n/a | no | no |
 | `vm-tier` topology and dependency host | no | no | no | no |
 | `native` execution | no | no | no | no |
 
@@ -309,9 +309,9 @@ Keys:
 | `control/epoch.json` | runner | `{"epoch": 1, "reason": "initial" or "preemption", "at": "<UTC>"}` |
 | `hosts/e<E>/<role>.json` | each agent | Host facts: `instance_id`, `machine_type`, `zone`, `internal_ip`, `vcpus`, `memory_mb`, `arch`, `cpu_model`, `kernel`, `os`, `image`, `container_runtime`, `host_tuning`. |
 | `heartbeat/<role>.json` | each agent | `{"ts", "epoch", "phase", "unit_id", "detail"}` every 10 s. |
-| `sut/ready-e<E>.json` | sut | Per candidate: `image`, `image_size_bytes`, `build_seconds`. |
+| `sut/ready-e<E>.json` | sut | Per candidate: `image`, `image_size_bytes`, `build_seconds`. In `published` mode, also `host` and `ports: {"node_exporter", "cgroup_exporter"}`. |
 | `cmd/e<E>/<seq>.json` | loadgen | `{"seq", "verb": "start" or "stop" or "shutdown", "candidate", "unit_id"}`; `seq` is 6 digits from `000001`. |
-| `ack/e<E>/<seq>.json` | sut | `{"seq", "ok", "error", ...}`; `start` adds `started_at`, `startup_ms`, `cgroup`; `stop` adds `exit_code`, `oom_killed`, `restarts`, `log_tail`. |
+| `ack/e<E>/<seq>.json` | sut | `{"seq", "ok", "error", ...}`; `start` adds `started_at`, `startup_ms`, `cgroup` (and `port` in `published` mode); `stop` adds `exit_code`, `oom_killed`, `restarts`, `log_tail`. |
 | `units/e<E>/<unit_id>/driver/summary.json`, `intervals.jsonl` | loadgen | Driver output (8.2). |
 | `units/e<E>/<unit_id>/host_raw.json` | loadgen | Host samples (9.3). |
 | `units/e<E>/<unit_id>/unit.json` | loadgen | Written last. `unit_id`, `trial`, `scenario`, `candidate`, `epoch`, `sut_instance_id`, `started_at`, `finished_at`, `load_started_at`, `conformance`, `response_sample`, `start`, `stop`, `status: "ok"`. |
@@ -430,8 +430,11 @@ Definitions, binding for every driver:
 - Percentiles of a stage come from one histogram of all its measured requests.
   Percentiles are never averaged and never taken over other percentiles.
 - Latency of a request is the time from starting to write it to having read the
-  whole response. A timed-out request counts as a `timeout` error and is not in
-  the histogram.
+  whole response. Only successful (`ok`) responses enter the histogram; timed-out,
+  connect, and HTTP 4xx/5xx error responses are excluded. When an interval or
+  stage has 0 histogram samples, all `latency_ms` fields are `null`;
+  `response_sample` is `null` if zero HTTP responses were received.
+- Closed-loop drivers include `"load_model": "closed-loop"` in `summary.json`.
 
 ### 8.3 `ramp-http`
 
@@ -539,7 +542,7 @@ KPIs of a unit:
 | KPI | Definition |
 |---|---|
 | `offered_rps` (stage) | `clients / think_time` when `think_time_ms > 0`, else `null`. |
-| `meets_slo` (stage) | `p99 <= slo.p99_ms` and `error_rate <= slo.max_error_rate`. |
+| `meets_slo` (stage) | `p99 <= slo.p99_ms` and `error_rate <= slo.max_error_rate` (`false` when `p99` is `null`). |
 | `loadgen_limited` (stage) | loadgen CPU of the stage above 75 %. Such a stage is not eligible for the two KPIs below. |
 | `peak_rps`, `peak_stage` | Highest stage `rps` among eligible stages. |
 | `max_rps_within_slo`, `slo_stage` | Highest stage `rps` among eligible stages that meet the SLO; `null` when none does. This is the headline number. |
@@ -713,6 +716,7 @@ with `"runs": []`.
   the new run folder, `latest.json`, `results/index.json` and the two README
   blocks; nothing else is ever staged. `--push` pushes the current branch;
   without it nothing is pushed.
+- `--profile` defaults to `smoke` when `--local` is given, and `full` otherwise.
 - Local runs write to `.bench_work/runs/<run_id>/out/` and are never registered.
 
 ## 14. GCP provider

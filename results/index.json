@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "benchmarks": [
+    {
+      "slug": "rust-vs-zig-http",
+      "title": "Rust (Actix Web) vs Zig (zzz): HTTP server",
+      "summary": "Stepped client ramp comparing Actix Web (Rust) and zzz (Zig) on plaintext and per-request JSON HTTP/1.1 workloads.",
+      "question": "How do Rust (Actix Web) and Zig (zzz) compare on sustained HTTP/1.1 throughput within a 100 ms p99 latency SLO, tail latency, CPU, and memory under a stepped closed-loop client ramp on a 4-vCPU GCP SUT?",
+      "tags": [
+        "http",
+        "rust",
+        "zig"
+      ],
+      "path": "benchmarks/rust-vs-zig-http",
+      "spec": "specs/rust-vs-zig-http.md",
+      "candidates": [
+        {
+          "name": "rust-actix",
+          "display_name": "Rust · Actix Web",
+          "color": "#D9822B"
+        },
+        {
+          "name": "zig-zzz",
+          "display_name": "Zig · zzz",
+          "color": "#3B82F6"
+        }
+      ],
+      "latest_run": null,
+      "runs": []
+    }
+  ]
+}

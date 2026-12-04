@@ -1,0 +1,61 @@
+schema_version: 1
+
+defaults:
+  driver: ramp-http
+  interval_s: 2
+  settle_s: 3
+  think_time_ms: 10
+  think_time_jitter: 0.1
+  request_timeout_ms: 1000
+  idle_sample_s: 5
+  cooldown_s: 20
+  warmup:
+    clients: 500
+    duration_s: 15
+  slo:
+    p99_ms: 100
+    max_error_rate: 0.001
+
+scenarios:
+  - name: plaintext
+    title: "Plaintext"
+    description: "GET /hello over HTTP/1.1 keep-alive; expects 200 text/plain with exact 13-byte body 'Hello, world!'."
+    request:
+      method: GET
+      path: /hello
+    stages:
+      ramp:
+        from_clients: 500
+        to_clients: 8000
+        steps: 16
+        duration_s: 15
+
+  - name: json
+    title: "JSON"
+    description: "GET /json over HTTP/1.1 keep-alive; expects 200 application/json serialized per request with exact 52-byte body '{\"message\":\"Hello, world!\",\"status\":\"ok\",\"code\":200}'."
+    request:
+      method: GET
+      path: /json
+    stages:
+      ramp:
+        from_clients: 500
+        to_clients: 8000
+        steps: 16
+        duration_s: 15
+
+profiles:
+  smoke:
+    defaults:
+      interval_s: 1
+      settle_s: 1
+      idle_sample_s: 1
+      cooldown_s: 1
+      warmup:
+        clients: 8
+        duration_s: 2
+    stages:
+      ramp:
+        from_clients: 8
+        to_clients: 32
+        steps: 3
+        duration_s: 4
