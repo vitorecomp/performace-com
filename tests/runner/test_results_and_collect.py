@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from helpers.common.bus import FileBus
 from helpers.common.errors import BenchError
-from helpers.common.jsonio import read_json, write_jsonl
-from helpers.runner.results import build_run, collect_from_bus, register
+from helpers.common.jsonio import read_json, write_json, write_jsonl
+from helpers.runner import cli
+from helpers.runner.collect import (
+    collect_from_bus,
+    download_bus_diagnostics,
+    download_run_raw_files,
+    has_complete_collected_cache,
+)
+from helpers.runner.results import build_run, register
 
 
 def _sample_job(
@@ -374,3 +382,140 @@ def test_build_run_verdict_and_register_guards(tmp_path: Path) -> None:
     # Never overwrite existing run
     with pytest.raises(BenchError, match="overwrite"):
         register(tmp_path, clean_job, s_ok, ts_ok, refresh_reports=False)
+
+
+def test_two_phase_collect_and_bench_collect_recovers_when_bucket_gone(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    (repo / ".gitignore").write_text(".bench_work/\n_site/\n.env\n", encoding="utf-8")
+    assert cli.main(["new", "demo-http"], repo_root=repo) == 0
+    (repo / "README.md").write_text("# Root\n", encoding="utf-8")
+    (repo / "other.txt").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    run_id = "20261204-031500-abc1234"
+    job = _sample_job(provider="gcp", profile="full", dirty=False, trials=1)
+    work_dir = repo / ".bench_work" / "runs" / run_id
+    bus_dir = tmp_path / "ephemeral-bucket"
+    bus = FileBus(bus_dir)
+
+    _populate_unit_on_bus(
+        bus,
+        epoch=1,
+        unit_id="t1-plaintext-cand-a",
+        trial=1,
+        candidate="cand-a",
+        rps_s1=10000.0,
+        rps_s2=15000.0,
+        p99_s2=150.0,
+        tmp_path=tmp_path,
+    )
+    _populate_unit_on_bus(
+        bus,
+        epoch=1,
+        unit_id="t1-plaintext-cand-b",
+        trial=1,
+        candidate="cand-b",
+        rps_s1=20000.0,
+        rps_s2=25000.0,
+        p99_s2=150.0,
+        tmp_path=tmp_path,
+    )
+    bus.put_json(
+        "trials/t1.json",
+        {
+            "trial": 1,
+            "epoch": 1,
+            "sut_instance_id": "vm-1",
+            "units": ["t1-plaintext-cand-a", "t1-plaintext-cand-b"],
+        },
+    )
+    bus.put_json("control/epoch.json", {"epoch": 1, "reason": "initial"})
+    bus.put_json("hosts/e1/sut.json", {"instance_id": "vm-1", "machine_type": "c4-standard-4", "vcpus": 4})
+    bus.put_json("hosts/e1/loadgen.json", {"instance_id": "lg-1", "machine_type": "c4-standard-16", "vcpus": 16})
+    bus.put_json("logs/agent-sut.log", {"msg": "ok"})
+    bus.put_json("heartbeat/sut.json", {"ts": "2026-12-04T03:15:00Z"})
+    bus.put_json("status/running.json", {"phase": "run"})
+    bus.put_json(
+        "sut/ready-e1.json",
+        {
+            "candidates": {
+                "cand-a": {"image_size_bytes": 100, "build_seconds": 5.0},
+                "cand-b": {"image_size_bytes": 200, "build_seconds": 3.0},
+            }
+        },
+    )
+
+    # Diagnostic prefixes download cleanly into work_dir/bus
+    saved_diag = download_bus_diagnostics(bus, work_dir)
+    assert "logs/agent-sut.log" in saved_diag
+    assert "heartbeat/sut.json" in saved_diag
+    assert (work_dir / "bus" / "status" / "running.json").is_file()
+
+    # Two-phase collect downloads ALL raw unit files into collected/ BEFORE normalization raises
+    def _fail_first_norm(*args: object, **kwargs: object) -> dict:
+        raise ValueError("strict validation failed")
+
+    with pytest.raises(BenchError, match="strict validation failed") as excinfo:
+        collect_from_bus(bus, job, work_dir, build_unit_fn=_fail_first_norm)
+    assert "collected/" in (excinfo.value.hint or "")
+    assert has_complete_collected_cache(job, work_dir) is True
+    for uid in ("t1-plaintext-cand-a", "t1-plaintext-cand-b"):
+        assert (work_dir / "collected" / "units" / "e1" / uid / "driver" / "summary.json").is_file()
+        assert (work_dir / "collected" / "units" / "e1" / uid / "host_raw.json").is_file()
+
+    # Destroy the "bucket" completely and verify `./bench collect` recovers from disk, registers, and commits!
+    for p in sorted(bus_dir.rglob("*"), reverse=True):
+        if p.is_file():
+            p.unlink()
+        elif p.is_dir():
+            p.rmdir()
+    bus_dir.rmdir()
+    write_json(work_dir / "job.json", job, indent=2)
+    write_json(
+        work_dir / "run_state.json",
+        {
+            "run_id": run_id,
+            "provider": "gcp",
+            "region": "us-central1",
+            "zone": "us-central1-a",
+            "provisioning": "spot",
+            "bus_url": bus_dir.as_uri(),
+        },
+        indent=2,
+    )
+
+    # Dirty unrelated file remains uncommitted by register/collect commit
+    (repo / "other.txt").write_text("unrelated-edit\n", encoding="utf-8")
+    rc = cli.main(["collect", run_id], repo_root=repo)
+    assert rc == 0
+    captured = capsys.readouterr()
+    assert "using raw files in" in captured.err
+    assert "registered:" in captured.out
+    assert "committed:" in captured.out
+
+    reg_dir = repo / "benchmarks" / "demo-http" / "results" / run_id
+    assert (reg_dir / "summary.json").is_file()
+    assert (reg_dir / "timeseries.json").is_file()
+    committed_files = subprocess.run(
+        ["git", "show", "--name-only", "--pretty=", "HEAD"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.splitlines()
+    assert f"benchmarks/demo-http/results/{run_id}/summary.json" in committed_files
+    assert "other.txt" not in committed_files
+
+    # Missing raw file triggers incomplete cache refusal when bucket is gone
+    (work_dir / "collected" / "units" / "e1" / "t1-plaintext-cand-b" / "host_raw.json").unlink()
+    assert has_complete_collected_cache(job, work_dir) is False
+    assert cli.main(["collect", run_id, "--from-disk"], repo_root=repo) != 0
+    with pytest.raises(BenchError):
+        download_run_raw_files(FileBus(tmp_path / "gone"), job, tmp_path / "w2")

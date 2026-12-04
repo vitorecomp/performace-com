@@ -122,6 +122,9 @@ def test_full_unit_sequence_cmd_ack_order_and_unit_json_last(tmp_path: Path) -> 
         assert unit_doc["status"] == "ok"
         assert unit_doc["conformance"]["ok"] is True
         assert unit_doc["response_sample"]["status"] == 200
+        assert isinstance(unit_doc["idle_started_ts"], float)
+        assert isinstance(unit_doc["idle_finished_ts"], float)
+        assert unit_doc["idle_started_ts"] <= unit_doc["idle_finished_ts"]
         assert unit_doc["start"]["startup_ms"] >= 0
         assert unit_doc["stop"]["exit_code"] == 0
 
@@ -413,10 +416,86 @@ def test_cli_entrypoint_dependency_and_invalid_job(tmp_path: Path) -> None:
     from helpers.agent.__main__ import main
     from helpers.common.bus import open_bus
 
-    assert main(["dependency", "--bus", f"file://{tmp_path}"]) == 2
     assert main(["sut", "--bus", "invalid://bus-scheme"]) == 1
 
     bus = open_bus(f"file://{tmp_path / 'badbus'}")
     bus.put_json("job.json", ["not", "a", "dict"])
     bus.put_json("control/epoch.json", {"epoch": 1})
-    assert main(["sut", "--bus", f"file://{tmp_path / 'badbus'}", "--work-dir", str(tmp_path / "w")]) == 1
+    assert main(["sut", "--bus", f"file://{tmp_path / 'badbus'}", "--work-dir", str(tmp_path / "ws")]) == 1
+    assert main(["dependency", "--bus", f"file://{tmp_path / 'badbus'}", "--work-dir", str(tmp_path / "wd")]) == 1
+
+
+def test_loadgen_conformance_tcp_timeout_names_firewall_rule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ctx = tmp_path / "cand_ctx"
+    ctx.mkdir()
+    (ctx / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+
+    bus = FileBus(tmp_path / "bus")
+    job = make_test_job(ctx, trials=1, provider="local", candidates=["cand-a"])
+    _seed_bus(bus, job, epoch=1)
+
+    def raise_tcp_timeout(*args, **kwargs):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr("helpers.agent.conformance._send_http", raise_tcp_timeout)
+    sut_rt = FakeRuntime(job["run_id"])
+    lg_rt = FakeRuntime(job["run_id"])
+    sut_rc, lg_rc = _run_pair(bus, job, {"epoch": 1}, tmp_path, sut_rt=sut_rt, lg_rt=lg_rt)
+    assert sut_rc == 0
+    assert lg_rc == 1
+    failed = bus.get_json("status/failed.json")
+    assert failed is not None and failed["phase"] == "conformance"
+    assert "network path is blocked" in failed["error"]
+    assert f"perfbench-{job['run_id']}-loadgen-to-sut" in failed["error"]
+
+
+def test_background_heartbeat_keeps_beating_during_blocking_build(tmp_path: Path) -> None:
+    import time
+    from helpers.agent.containers import BuildResult
+
+    ctx = tmp_path / "cand_ctx"
+    ctx.mkdir()
+    (ctx / "Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+
+    bus = FileBus(tmp_path / "bus")
+    job = make_test_job(ctx, trials=1, provider="local", candidates=["cand-a"])
+    job["scenarios"][0]["idle_sample_s"] = 0.01
+    job["scenarios"][0]["cooldown_s"] = 0.01
+    _seed_bus(bus, job, epoch=1)
+
+    build_beats: list[dict] = []
+    orig_put = bus.put_bytes
+
+    def capture_hb(key: str, data: bytes, *, if_absent: bool = False) -> bool:
+        res = orig_put(key, data, if_absent=if_absent)
+        if key == "heartbeat/sut.json":
+            import json
+
+            doc = json.loads(data.decode("utf-8"))
+            if doc.get("phase") == "build":
+                build_beats.append(doc)
+        return res
+
+    bus.put_bytes = capture_hb  # type: ignore[method-assign]
+
+    class SlowBuildRuntime(FakeRuntime):
+        def build(self, context_dir: Path, *, slug: str | None = None, name: str | None = None, **kw) -> BuildResult:
+            time.sleep(0.28)
+            return super().build(context_dir, slug=slug, name=name, **kw)
+
+    sut_rt = SlowBuildRuntime(job["run_id"])
+    lg_rt = FakeRuntime(job["run_id"])
+    sut_rc, lg_rc = _run_pair(
+        bus,
+        job,
+        {"epoch": 1},
+        tmp_path,
+        sut_rt=sut_rt,
+        lg_rt=lg_rt,
+        sut_cfg=SutConfig(idle_poll_s=0.01, running_poll_s=0.02, readiness_poll_s=0.005, heartbeat_s=0.04),
+    )
+    assert sut_rc == 0
+    assert lg_rc == 0
+    # 1 initial force beat on entering cand-a build + multiple background beats during 0.28s blocking build
+    cand_beats = [b for b in build_beats if b.get("detail") == "cand-a"]
+    assert len(cand_beats) >= 4
