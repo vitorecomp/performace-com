@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 380" width="820" height="380" role="img">
+  <title>Plaintext — Throughput (RPS)</title>
+  <desc>Successful requests per second (closed-loop stepped ramp) · Run 20261204-114957-419ca1b · median trial shown</desc>
+  <style>
+    .pb-bg { fill: #ffffff; stroke: #d0d7de; }
+    .pb-plot-bg { fill: #f8fafc; }
+    .pb-grid { stroke: #e2e8f0; stroke-width: 1; }
+    .pb-axis { stroke: #64748b; stroke-width: 1.2; }
+    .pb-title { fill: #0f172a; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 15px; font-weight: 700; }
+    .pb-sub { fill: #475569; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11.5px; }
+    .pb-tick { fill: #475569; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
+    .pb-label { fill: #334155; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11.5px; font-weight: 600; }
+    .pb-legend { fill: #0f172a; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11.5px; font-weight: 500; }
+    .pb-slo { stroke: #dc2626; stroke-width: 1.3; stroke-dasharray: 5 4; }
+    .pb-slo-text { fill: #dc2626; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; font-weight: 600; }
+    @media (prefers-color-scheme: dark) {
+      .pb-bg { fill: #0d1117; stroke: #30363d; }
+      .pb-plot-bg { fill: #161b22; }
+      .pb-grid { stroke: #21262d; }
+      .pb-axis { stroke: #8b949e; }
+      .pb-title { fill: #f0f6fc; }
+      .pb-sub { fill: #9ea7b3; }
+      .pb-tick { fill: #9ea7b3; }
+      .pb-label { fill: #c9d1d9; }
+      .pb-legend { fill: #f0f6fc; }
+      .pb-slo { stroke: #f87171; }
+      .pb-slo-text { fill: #f87171; }
+    }
+  </style>
+  <rect class="pb-bg" x="0.5" y="0.5" width="819" height="379" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+  <text class="pb-title" x="24" y="28" fill="#0f172a">Plaintext — Throughput (RPS)</text>
+  <text class="pb-sub" x="24" y="46" fill="#475569">Successful requests per second (closed-loop stepped ramp) · Run 20261204-114957-419ca1b · median trial shown</text>
+  <line x1="24.0" y1="60.0" x2="42.0" y2="60.0" stroke="#D9822B" stroke-width="2.2"/>
+  <text class="pb-legend" x="48.0" y="64.0" fill="#0f172a">Rust · Actix Web</text>
+  <line x1="175.2" y1="60.0" x2="193.2" y2="60.0" stroke="#3B82F6" stroke-width="2.2"/>
+  <text class="pb-legend" x="199.2" y="64.0" fill="#0f172a">Zig · zzz</text>
+  <rect class="pb-plot-bg" x="72" y="76" width="722" height="252" rx="4" fill="#f8fafc"/>
+  <line class="pb-grid" x1="72" y1="328.0" x2="794" y2="328.0" stroke="#e2e8f0"/>
+  <text class="pb-tick" x="64" y="332.0" text-anchor="end" fill="#475569">0</text>
+  <line class="pb-grid" x1="72" y1="265.0" x2="794" y2="265.0" stroke="#e2e8f0"/>
+  <text class="pb-tick" x="64" y="269.0" text-anchor="end" fill="#475569">250k</text>
+  <line class="pb-grid" x1="72" y1="202.0" x2="794" y2="202.0" stroke="#e2e8f0"/>
+  <text class="pb-tick" x="64" y="206.0" text-anchor="end" fill="#475569">500k</text>
+  <line class="pb-grid" x1="72" y1="139.0" x2="794" y2="139.0" stroke="#e2e8f0"/>
+  <text class="pb-tick" x="64" y="143.0" text-anchor="end" fill="#475569">750k</text>
+  <line class="pb-grid" x1="72" y1="76.0" x2="794" y2="76.0" stroke="#e2e8f0"/>
+  <text class="pb-tick" x="64" y="80.0" text-anchor="end" fill="#475569">1.0M</text>
+  <line class="pb-grid" x1="72.0" y1="76" x2="72.0" y2="328" stroke="#e2e8f0"/>
+  <text class="pb-tick" x="72.0" y="346" text-anchor="middle" fill="#475569">0s</text>
+  <line class="pb-grid" x1="216.4" y1="76" x2="216.4" y2="328" stroke="#e2e8f0"/>
+  <text class="pb-tick" x="216.4" y="346" text-anchor="middle" fill="#475569">51s</text>
+  <line class="pb-grid" x1="360.8" y1="76" x2="360.8" y2="328" stroke="#e2e8f0"/>
+  <text class="pb-tick" x="360.8" y="346" text-anchor="middle" fill="#475569">101s</text>
+  <line class="pb-grid" x1="505.2" y1="76" x2="505.2" y2="328" stroke="#e2e8f0"/>
+  <text class="pb-tick" x="505.2" y="346" text-anchor="middle" fill="#475569">152s</text>
+  <line class="pb-grid" x1="649.6" y1="76" x2="649.6" y2="328" stroke="#e2e8f0"/>
+  <text class="pb-tick" x="649.6" y="346" text-anchor="middle" fill="#475569">202s</text>
+  <line class="pb-grid" x1="794.0" y1="76" x2="794.0" y2="328" stroke="#e2e8f0"/>
+  <text class="pb-tick" x="794.0" y="346" text-anchor="middle" fill="#475569">253s</text>
+  <line class="pb-axis" x1="72" y1="76" x2="72" y2="328" stroke="#64748b"/>
+  <line class="pb-axis" x1="72" y1="328" x2="794" y2="328" stroke="#64748b"/>
+  <text class="pb-label" x="433.0" y="368" text-anchor="middle" fill="#334155">Elapsed Time (seconds)</text>
+  <text class="pb-label" x="18" y="202.0" text-anchor="middle" transform="rotate(-90 18 202.0)" fill="#334155">Throughput (req/s)</text>
+  <polyline fill="none" stroke="#D9822B" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="72.0,318.6 77.7,315.5 83.4,315.4 89.1,315.4 94.8,315.5 100.5,315.5 106.2,315.5 112.0,315.5 114.8,307.1 120.5,294.6 123.4,290.5 129.1,290.5 134.8,290.5 140.5,290.5 146.2,290.5 151.9,290.5 157.6,284.7 163.3,276.0 166.2,273.1 171.9,273.1 177.6,273.1 183.3,273.1 189.0,273.1 194.7,273.1 200.4,267.3 206.1,258.7 209.0,256.0 214.7,255.9 220.4,256.0 226.1,256.0 231.8,255.9 237.5,255.9 243.2,250.4 248.9,242.7 251.8,239.5 257.5,239.6 263.2,239.5 268.9,239.6 274.6,239.6 280.3,239.7 286.0,235.5 291.7,230.4 294.6,227.3 300.3,227.6 306.0,228.0 311.7,227.6 317.4,227.8 323.1,227.7 328.8,227.1 334.5,224.2 337.4,220.8 343.1,221.7 348.8,221.6 354.5,220.1 360.2,220.4 365.9,220.1 371.6,220.6 377.4,219.4 380.2,216.0 385.9,215.9 391.6,215.6 397.3,215.9 403.0,216.5 408.7,216.7 414.5,216.9 420.2,215.4 423.0,211.6 428.7,212.2 434.4,212.4 440.1,211.8 445.8,212.0 451.5,212.5 457.3,213.3 463.0,212.4 465.8,210.0 471.5,210.4 477.2,209.3 482.9,209.0 488.6,209.5 494.4,209.4 500.1,210.6 505.8,209.2 508.6,206.5 514.3,205.1 520.0,204.8 525.7,205.3 531.5,205.7 537.2,204.3 542.9,204.9 548.6,206.0 551.4,203.5 557.1,203.4 562.8,204.2 568.6,204.5 574.3,203.4 580.0,203.1 585.7,205.3 591.4,205.9 594.2,202.2 599.9,202.4 605.7,202.1 611.4,203.0 617.1,204.5 622.8,207.0 628.5,213.8 634.2,213.6 637.0,211.4 642.8,206.0 648.5,205.1 654.2,204.5 659.9,203.8 665.6,205.3 671.3,208.6 677.0,209.8 679.8,208.2 685.6,208.3 691.3,207.1 697.0,205.5 702.7,207.5 708.4,206.7 714.1,208.8 719.8,209.8 722.7,206.0 728.4,207.1 734.1,208.4 739.8,209.0 745.5,208.7 751.2,207.7 756.9,210.8 762.6,212.6 765.5,209.7 771.2,212.3 776.9,212.7 782.6,211.7 788.3,211.5 794.0,212.3"/>
+  <polyline fill="none" stroke="#3B82F6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="72.0,318.6 77.7,315.5 83.4,315.4 89.1,315.4 94.8,315.5 100.5,315.5 106.2,315.5 112.0,315.5 114.8,307.1 120.5,294.6 123.4,290.7 129.1,290.6 134.8,290.6 140.5,290.6 146.2,290.7 151.9,290.6 157.6,284.8 163.3,276.3 166.2,273.5 171.9,273.5 177.6,273.5 183.3,273.5 189.0,273.5 194.7,273.5 200.4,267.9 206.1,259.7 209.0,257.0 214.7,257.2 220.4,257.1 226.1,257.1 231.8,257.0 237.5,257.0 243.2,252.1 248.9,244.7 251.8,241.9 257.5,241.8 263.2,241.7 268.9,242.2 274.6,242.0 280.3,242.0 286.0,238.2 291.7,235.2 294.6,233.8 300.3,235.2 306.0,234.7 311.7,234.9 317.4,235.6 323.1,235.4 328.8,234.9 334.5,232.1 337.4,231.0 343.1,232.2 348.8,230.6 354.5,232.9 360.2,232.2 365.9,231.8 371.6,232.0 377.4,228.4 380.2,228.9 385.9,231.0 391.6,227.9 397.3,230.4 403.0,227.5 408.7,230.2 414.5,227.0 420.2,224.3 423.0,226.0 428.7,224.7 434.4,223.4 440.1,222.5 445.8,224.7 451.5,223.6 457.3,231.3 463.0,226.0 465.8,224.9 471.5,225.5 477.2,225.6 482.9,228.5 488.6,228.8 494.4,227.9 500.1,228.8 505.8,229.8 508.6,229.6 514.3,229.0 520.0,228.9 525.7,229.3 531.5,228.5 537.2,229.1 542.9,231.5 548.6,231.4 551.4,233.7 557.1,232.7 562.8,231.4 568.6,239.1 574.3,235.4 580.0,240.9 585.7,241.8 591.4,247.6 594.2,250.4 599.9,245.6 605.7,249.1 611.4,249.8 617.1,245.5 622.8,248.1 628.5,249.6 634.2,250.4 637.0,248.0 642.8,254.8 648.5,257.7 654.2,248.6 659.9,249.6 665.6,250.2 671.3,250.2 677.0,246.1 679.8,253.1 685.6,252.2 691.3,250.6 697.0,249.0 702.7,255.2 708.4,256.0 714.1,255.4 719.8,250.7 722.7,257.7 728.4,259.5 734.1,254.7 739.8,260.1 745.5,252.1 751.2,259.2 756.9,248.9 762.6,257.6 765.5,255.6 771.2,254.4 776.9,258.6 782.6,258.6 788.3,260.7 794.0,262.8"/>
+</svg>

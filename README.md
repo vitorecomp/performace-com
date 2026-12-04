@@ -39,7 +39,7 @@ flowchart LR
 <!-- perfbench:begin catalog -->
 | Benchmark | Latest Run | Environment | Max RPS within SLO | Verdict | Spec |
 | --- | --- | --- | --- | --- | --- |
-| [Rust (Actix Web) vs Zig (zzz): HTTP server](benchmarks/rust-vs-zig-http/README.md) | [`20261204-053047-06c7d62`](benchmarks/rust-vs-zig-http/results/20261204-053047-06c7d62/report.md) | c4-standard-4 / c4-standard-16 (us-central1, spot) | Plaintext: Rust · Actix Web: 413,800, Zig · zzz: 349,436<br>JSON: Rust · Actix Web: 399,889, Zig · zzz: 334,308 | Plaintext: Rust · Actix Web +18.4%<br>JSON: Rust · Actix Web +19.6% (1 trial) | [spec](specs/rust-vs-zig-http.md) |
+| [Rust (Actix Web) vs Zig (zzz): HTTP server](benchmarks/rust-vs-zig-http/README.md) | [`20261204-114957-419ca1b`](benchmarks/rust-vs-zig-http/results/20261204-114957-419ca1b/report.md) | c4-standard-4 / c4-standard-16 (us-central1, spot) | Plaintext: Rust · Actix Web: 493,854, Zig · zzz: 412,089<br>JSON: Rust · Actix Web: 476,692, Zig · zzz: 402,523 | Plaintext: Rust · Actix Web +19.8%<br>JSON: Rust · Actix Web +18.4% | [spec](specs/rust-vs-zig-http.md) |
 <!-- perfbench:end catalog -->
 
 ---
