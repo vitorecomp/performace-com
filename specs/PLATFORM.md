@@ -17,12 +17,12 @@ Kept by hand. A row moves to the right only when someone has actually run it.
 | Agents and bus (file backend) | yes | yes | no | n/a |
 | Bus (GCS backend) | yes | n/a | n/a | no |
 | `ramp-http` load driver | yes | yes | no | no |
-| `k6` and `custom` drivers | no | no | no | no |
+| `k6` and `custom` drivers | yes | yes | no | no |
 | Telemetry and normalization | yes | yes | no | no |
 | Reports, READMEs, site | yes | yes | no | n/a |
 | Terraform, placement, cleanup | yes | n/a | no | no |
-| `vm-tier` topology and dependency host | no | no | no | no |
-| `native` execution | no | no | no | no |
+| `vm-tier` topology and dependency host | yes | yes | no | no |
+| `native` execution | yes | yes | no | no |
 
 ## 1. Vocabulary
 
@@ -314,7 +314,7 @@ Keys:
 | `ack/e<E>/<seq>.json` | sut | `{"seq", "ok", "error", ...}`; `start` adds `started_at`, `startup_ms`, `cgroup` (and `port` in `published` mode); `stop` adds `exit_code`, `oom_killed`, `restarts`, `log_tail`. |
 | `units/e<E>/<unit_id>/driver/summary.json`, `intervals.jsonl` | loadgen | Driver output (8.2). |
 | `units/e<E>/<unit_id>/host_raw.json` | loadgen | Host samples (9.3). |
-| `units/e<E>/<unit_id>/unit.json` | loadgen | Written last. `unit_id`, `trial`, `scenario`, `candidate`, `epoch`, `sut_instance_id`, `started_at`, `finished_at`, `load_started_at`, `conformance`, `response_sample`, `start`, `stop`, `status: "ok"`. |
+| `units/e<E>/<unit_id>/unit.json` | loadgen | Written last. `unit_id`, `trial`, `scenario`, `candidate`, `epoch`, `sut_instance_id`, `started_at`, `finished_at`, `load_started_at`, `idle_started_ts`, `idle_finished_ts`, `conformance`, `response_sample`, `start`, `stop`, `status: "ok"`. |
 | `trials/t<N>.json` | loadgen | `{"trial", "epoch", "sut_instance_id", "units": [...]}`: the trial is complete and these are its valid units. |
 | `status/complete.json` | loadgen | Every trial is complete. |
 | `status/failed.json` | any agent | `{"role", "epoch", "phase", "error", "log_tail"}`: a failure that a retry will not fix. |
@@ -326,12 +326,18 @@ Keys:
 started from the unpacked bundle. Standard library only, Python 3.10 or newer.
 
 Every agent: reads `job.json` and `control/epoch.json`, writes its host facts,
-keeps a heartbeat, logs to a file that it uploads, and on a failure that a retry
-cannot fix writes `status/failed.json` and exits 1.
+keeps a heartbeat from a background thread (so blocking builds/pulls keep beating
+every 10 s while the main thread updates phase/unit/detail), logs to a file that
+it uploads, and on a failure that a retry cannot fix writes `status/failed.json`
+(with `if_absent=True`, before any fatal `ack`) and exits 1. A TCP connect
+timeout from `loadgen` to `sut` reports that the network path is blocked and
+names the firewall rule (`perfbench-<run_id>-loadgen-to-sut`).
 
 ### 7.1 `sut`
 
-`prepare-host` (gcp only: sysctl and limits, listed in `host_tuning`) ->
+`prepare-host` (all roles on gcp: sysctl and limits, plus stopping
+`unattended-upgrades`, `apt-daily.timer`, `apt-daily-upgrade.timer` and their
+services ignoring errors, all recorded in `host_tuning`) ->
 `exporters` (9.1) -> `build` (every candidate, one after the other; pulled when
 it is an `image`) -> writes `sut/ready-e<E>.json` -> `serve`: executes the
 commands of its epoch in `seq` order and acknowledges each. It polls every
@@ -434,7 +440,8 @@ Definitions, binding for every driver:
   connect, and HTTP 4xx/5xx error responses are excluded. When an interval or
   stage has 0 histogram samples, all `latency_ms` fields are `null`;
   `response_sample` is `null` if zero HTTP responses were received.
-- Closed-loop drivers include `"load_model": "closed-loop"` in `summary.json`.
+- Closed-loop drivers include `"load_model": "closed-loop"` in `summary.json`
+  and report `"think_time_ms_actual"` per stage when `think_time_ms > 0`.
 
 ### 8.3 `ramp-http`
 
@@ -454,7 +461,8 @@ server slows down. Results MUST say so and MUST NOT present it as an open-loop
   and per stage.
 - Failed connects are retried with back-off and counted as `connect` errors.
 - `--metrics-addr` MAY expose the current numbers in Prometheus text format.
-- It MUST out-run the SUT: thread-per-core design, no shared hot-path locks.
+- It MUST out-run the SUT: thread-per-core design, no shared hot-path locks, and
+  sleep-overshoot compensation so mean actual think time at 10 ms stays within 1 %.
 
 ### 8.4 `k6` and `custom`
 
@@ -541,7 +549,7 @@ KPIs of a unit:
 
 | KPI | Definition |
 |---|---|
-| `offered_rps` (stage) | `clients / think_time` when `think_time_ms > 0`, else `null`. |
+| `offered_rps` (stage) | `clients / think_time` using `think_time_ms_actual` when present and `> 0`, else `think_time_ms` (`null` when `<= 0`). |
 | `meets_slo` (stage) | `p99 <= slo.p99_ms` and `error_rate <= slo.max_error_rate` (`false` when `p99` is `null`). |
 | `loadgen_limited` (stage) | loadgen CPU of the stage above 75 %. Such a stage is not eligible for the two KPIs below. |
 | `peak_rps`, `peak_stage` | Highest stage `rps` among eligible stages. |
@@ -692,7 +700,7 @@ with `"runs": []`.
                    [--no-commit] [--push] [--yes] [-v]
 ./bench destroy [<run_id> | --all] [--yes]                       Terraform destroy, then the cleanup audit
 ./bench sweep [--project ID] [--yes]                             find (and with --yes delete) leftovers of any run
-./bench collect <run_id>                                         fetch results of a run whose bucket still exists
+./bench collect <run_id> [--from-disk] [--no-commit] [--push]  fetch results from bus or local collected/ cache
 ./bench report [<slug>] [--run RUN_ID] [--check]
 ./bench site [--out _site] [--root .] [--serve]
 ./bench pricing update
@@ -704,15 +712,21 @@ with `"runs": []`.
   `GCP_REGION`, `GCP_ZONES`, `BENCH_BUDGET_USD`, `BENCH_PROVISIONING`.
   Precedence: flag, then environment, then `.env`. With no project the runner asks.
 - Before anything is created in the cloud, the runner prints project, region,
-  machines, provisioning, time limit and estimated cost, and waits for `yes`
+  machines, provisioning, time limit and estimated cost (including a stated
+  300 s boot/build allowance, matching `./bench plan`), and waits for `yes`
   (`--yes` skips the question, not the printout).
 - A gcp run refuses to start unless a local smoke run of the same benchmark and
   helpers content has passed (recorded in `.bench_work/smoke/<slug>.json`) and
   the git tree is clean (`--allow-dirty` runs anyway but never registers).
-- Full lifecycle: validate, preflight, provision, upload, supervise, collect,
-  **destroy (always: on success, failure, Ctrl-C and SIGTERM)**, cleanup audit,
-  normalize, register, report, commit. `--keep-infra` skips the destroy and
-  says so loudly.
+- Full lifecycle: validate, preflight, provision, upload, supervise, download
+  all raw unit files named by trial markers into `collected/`, **pre-destroy
+  diagnostics (`logs/`, `status/`, `heartbeat/`, `hosts/`, `control/`, `sut/`
+  saved under `.bench_work/runs/<run_id>/bus/`, plus serial console output to
+  `logs/serial-<role>.log` for hosts without a heartbeat) and destroy (always:
+  on success, failure, Ctrl-C, SIGTERM and SIGHUP; further signals during
+  destroy are ignored with a notice)**, cleanup audit, normalize (also usable
+  from disk via `./bench collect <run_id>`), register, report, commit.
+  `--keep-infra` skips the destroy and says so loudly.
 - Terraform output is hidden unless `-v`; full logs are in
   `.bench_work/runs/<run_id>/logs/`.
 - Exit codes: 0 success, 1 failure, 2 validation error, 3 leftovers found.
@@ -751,8 +765,11 @@ with `"runs": []`.
 
 - Zones: `--zones`, else every zone of the region that offers all machine types.
   Capacity errors move on to the next zone and keep cycling, with one log line
-  per attempt. Errors that waiting cannot fix (permission, quota, policy, bad
-  request) stop at once with the provider's message.
+  per attempt. Terraform waits 20 s after SA/IAM binding (`hashicorp/time`)
+  before creating instances, and transient IAM propagation / 5xx errors retry
+  up to 3 times (20 s apart) in the same zone. Errors that waiting cannot fix
+  (permission, quota, policy, bad request) stop at once with the provider's
+  message.
 - Preemption: see 7.3. The runner notices a missing or terminated machine, or a
   heartbeat older than five minutes, replaces all hosts, and counts it in
   `environment.preemptions`.
