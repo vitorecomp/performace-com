@@ -40,8 +40,8 @@ candidates:
       WORKERS: "4"
     tuning:
       workers: "4"
-      backlog: "8192"
-      max_connections: "16384 per worker"
+      backlog: "16384"
+      max_connections: "16384 per worker (65536 total)"
       keep_alive: "os"
       io_backend: "epoll (tokio/mio)"
       build: "release, opt-level=3, lto=fat, codegen-units=1, panic=abort, strip=symbols"
@@ -58,8 +58,8 @@ candidates:
       WORKERS: "4"
     tuning:
       workers: "4"
-      backlog: "8192 (per-worker SO_REUSEPORT)"
-      max_connection_count: "4096 per worker (16384 total, static pool)"
+      backlog: "16384 (per-worker SO_REUSEPORT)"
+      max_connection_count: "8192 per worker (32768 total, static pool)"
       max_keepalive_count: "unlimited"
       socket_buffer_size: "2KiB"
       stack_size: "64KiB"
@@ -108,8 +108,8 @@ parity:
   - id: tuning
     aspect: "Non-default settings"
     values:
-      rust-actix: "backlog=8192 (default 1024), max_connections=16384/worker (default 25000), keep_alive=KeepAlive::Os (default 5s)"
-      zig-zzz: "Tardy(.epoll) (default .auto/io_uring blocked by container seccomp), per-worker SO_REUSEPORT sockets with backlog=8192 (default 4096), pooling=.static with size_tasks_initial=4160 and max_connection_count=4096/worker (16384 total), socket_buffer_size=2KiB (default 1MiB), stack_size=64KiB (default 1MiB), log_level=.err, std.heap.smp_allocator"
+      rust-actix: "backlog=16384 (default 1024), max_connections=16384/worker (65536 total; default 25000/worker), keep_alive=KeepAlive::Os (default 5s)"
+      zig-zzz: "Tardy(.epoll) (default .auto/io_uring blocked by container seccomp), per-worker SO_REUSEPORT sockets with backlog=16384 (default 4096), pooling=.static with size_tasks_initial=8256 and max_connection_count=8192/worker (32768 total), socket_buffer_size=2KiB (default 1MiB), stack_size=64KiB (default 1MiB), log_level=.err, std.heap.smp_allocator"
   - id: io_backend
     aspect: "Linux I/O multiplexing"
     same: "epoll (Actix Web via Tokio/mio; zzz via Tardy(.epoll))"

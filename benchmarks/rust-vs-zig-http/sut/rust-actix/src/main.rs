@@ -60,7 +60,7 @@ async fn main() -> io::Result<()> {
             .route("/json", web::get().to(json))
     })
     .workers(workers)
-    .backlog(8192)
+    .backlog(16384)
     .max_connections(16384)
     .keep_alive(KeepAlive::Os)
     .bind(("0.0.0.0", 8080))?
