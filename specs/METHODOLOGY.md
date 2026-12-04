@@ -54,7 +54,7 @@ The built-in HTTP load driver, `ramp-http`, uses a **closed-loop** model (matchi
 
 ## 3. Metrics and KPIs in plain words
 
-All time-series host metrics are computed from raw cumulative counters by linearly interpolating counter values at the exact start and end timestamp of each driver bucket (with monotonic counter-reset unwrapping). In GCP (`strict`) mode, missing host samples fail normalization rather than turning into silent zeros.
+All time-series host metrics are computed from raw cumulative counters by linearly interpolating counter values against each exporter's read-time clock (`node_time_seconds` from `node_exporter` and `perfbench_sut_read_time_seconds` from `cgroup_exporter`, falling back to Prometheus scrape timestamps when absent) at the exact start and end timestamp of each driver bucket (with monotonic counter-reset unwrapping). For host CPU, when read timestamps are absent or the all-modes CPU rate differs from the machine's vCPU count by more than `3%`, percentages fall back to self-normalizing over all CPU modes (`busy / all_modes`, except on buckets with a counter reset). In GCP (`strict`) mode, missing host samples fail normalization rather than turning into silent zeros.
 
 | Metric | Plain-English meaning |
 |---|---|
@@ -87,7 +87,8 @@ A unit is **`validity.ok: true`** only when conformance passed, zero OOM kills o
 - `not_saturated` — candidate did not saturate during the ramp.
 - `loadgen_cpu_high` — load generator CPU exceeded `75%` in at least one interval or stage.
 - `errors_above_slo` — aggregate error rate over measured stages exceeded `slo.max_error_rate`.
-- `cpu_throttled` — cgroup CPU throttling occurred (`throttled_s > 0`).
+- `cpu_throttled` — cgroup CPU throttling reached at least `1%` of the unit's measured time (`throttled_s` is always reported).
+- `cpu_accounting_inconsistent` — a measured stage's all-modes host CPU rate differed from the machine's vCPU count by more than `3%`.
 - `telemetry_incomplete` — one or more buckets lacked host telemetry samples.
 - `sut_restarted` — candidate process restarted during the unit.
 - `oom_killed` — candidate was terminated by the Linux OOM killer.
@@ -128,6 +129,6 @@ Dollar metrics (`run_cost_estimate_usd`, `usd_per_million_requests`, `usd_per_mi
 - **Closed-loop load generation**: As explained in Section 2, `ramp-http` paces each client after its previous response, so it does not model open-loop constant arrival rates under server stalls.
 - **Single-trial default**: One trial shows one point-in-time measurement without run-to-run variance. Use `--trials 3` (or higher) before drawing tight conclusions.
 - **Cloud environment variance**: Even when both candidates share the same SUT VM within a trial, cloud host load, Spot preemptions, and VM boot placement vary across days and zones. Always inspect `environment` metadata, `preemptions`, and `epochs`.
-- **2-second host telemetry granularity**: Host CPU, memory, and network are scraped every 2 seconds and interpolated to bucket boundaries; sub-second spikes are smoothed across the bucket width.
+- **2-second host telemetry granularity and `/proc/stat` drift**: Host CPU, memory, and network are scraped every 2 seconds and interpolated to bucket boundaries; sub-second spikes are smoothed across the bucket width. Under heavy network softirq/idle transitions, Linux `/proc/stat` all-modes counters can drift slightly from wall-clock vCPU time; read-time counter timestamps, self-normalizing host CPU (`busy / all_modes`), and the `cpu_accounting_inconsistent` warning surface and mitigate this rather than hiding it.
 - **Local runs are not benchmarks**: `./run_benchmark.sh <slug> --local` runs both agents and containers on one workstation under the short `smoke` profile and writes outputs (including a local-smoke-disclaimed `report.md` and `charts/*.svg`) strictly under git-ignored `.bench_work/runs/<run_id>/out/`. It proves correctness, conformance, and wiring only—local numbers are never registered in Git and never shown on the site.
 - **Registration policy**: Only clean-tree, `full`-profile GCP runs are registered under `benchmarks/<slug>/results/<run_id>/`. `summary.json` and `timeseries.json` are immutable once committed; `report.md`, SVG charts, `results/index.json`, README tables, and the static site are deterministically regenerated from them.
