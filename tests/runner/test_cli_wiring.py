@@ -226,3 +226,28 @@ def test_open_runner_bus_forces_gcloud_provider_even_on_gce_host(
     gbus = schema_utils.open_runner_bus("gs://test-bucket/runs/r1")
     assert isinstance(gbus, bus_mod.GcsBus)
     assert seen == ["gcloud"]
+
+
+def test_cli_load_mod_names_actual_failing_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import sys
+    from helpers.common.errors import BenchError
+
+    pkg_dir = tmp_path / "dummy_mod"
+    pkg_dir.mkdir()
+    (pkg_dir / "__init__.py").write_text("import nonexistent_transitive_pkg\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    with pytest.raises(BenchError) as excinfo:
+        cli._load_mod("dummy_mod", "site")
+    assert "nonexistent_transitive_pkg" in excinfo.value.message
+    assert "Check that all platform packages are present" not in (excinfo.value.hint or "")
+
+    # Real CLI output through main() when site_builder hits a nested ImportError
+    monkeypatch.setattr(cli, "_load_mod", lambda n, f: cli.import_feature_module("dummy_mod", f))
+    rc = cli.main(["site", "--root", str(tmp_path), "--out", str(tmp_path / "out")], repo_root=tmp_path)
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "nonexistent_transitive_pkg" in err
+    sys.modules.pop("dummy_mod", None)

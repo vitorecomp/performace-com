@@ -58,3 +58,14 @@ variable "retention_days" {
     error_message = "retention_days must be between 1 and 30."
   }
 }
+
+variable "iam_propagation_wait" {
+  type        = string
+  default     = "20s"
+  description = "Wait duration after creating the VM service account and bucket IAM binding before creating instances."
+
+  validation {
+    condition     = can(regex("^[0-9]+s$", var.iam_propagation_wait))
+    error_message = "iam_propagation_wait must be a duration in seconds (for example 20s)."
+  }
+}

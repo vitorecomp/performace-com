@@ -199,7 +199,7 @@ def test_local_destroy_removes_only_own_run_containers(
                 'if [[ "$1" == "ps" ]]; then',
                 '  printf "id-own\\tperfbench-20261204-031500-abc1234-sut\\n"',
                 '  printf "id-other-run\\tperfbench-20261204-000000-1111111-sut\\n"',
-                '  printf "id-user-live\\tspaceinvasion_api\\n"',
+                '  printf "id-user-live\\tunrelated-service-1\\n"',
                 "  exit 0",
                 "fi",
                 'if [[ "$1" == "inspect" ]]; then',

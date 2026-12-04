@@ -13,7 +13,7 @@ from helpers.common.errors import BenchError
 from helpers.common.proc import CmdResult
 from helpers.runner.gcp.placement import classify_terraform_error, provision_with_failover
 from helpers.runner.gcp.preflight import run_preflight
-from helpers.runner.gcp.provider import GcpProvider
+from helpers.runner.gcp.provider import BOOT_AND_BUILD_ALLOWANCE_S, GcpProvider
 from helpers.runner.gcp.terraform import TerraformError, TerraformRunner
 from helpers.runner.provider import (
     DestroyRequest,
@@ -139,6 +139,7 @@ def test_preflight_allows_zero_preemptible_cpus_and_creates_nothing(tmp_path: Pa
     assert res.sut_usd_per_hour["on_demand"] is not None
     assert res.sut_usd_per_hour["spot"] is not None
     assert res.estimated_cost_usd is not None and res.estimated_cost_usd > 0
+    assert res.notes["boot_and_build_allowance_s"] == BOOT_AND_BUILD_ALLOWANCE_S == 300.0
     assert any("PREEMPTIBLE_CPUS" in w for w in res.warnings)
     # Nothing created during preflight (before user confirmation)
     assert client.mutating_calls == []
@@ -194,6 +195,9 @@ def test_preflight_fails_on_missing_api_low_cpus_or_no_common_zone() -> None:
         ),
         ("The zone 'us-central1-b' does not have enough resources available to fulfill the request.", "capacity"),
         ("STOCKOUT: temporary Spot capacity unavailable", "capacity"),
+        ("googleapi: Error 404: Service account pb-20261204-031500-abc1234@demo.iam.gserviceaccount.com does not exist.", "transient"),
+        ("googleapi: Error 400: The service account pb-20261204-031500-abc1234@... was not found", "transient"),
+        ("googleapi: Error 503: Backend Error", "transient"),
         ("Error 403: PERMISSION_DENIED: Required 'compute.instances.create' permission", "fatal"),
         ("Error 403: QUOTA_EXCEEDED: Quota 'CPUS' exceeded. Limit: 24.0 in region us-central1.", "fatal"),
         ("QUOTA_EXCEEDED and RESOURCE_EXHAUSTED in us-central1", "fatal"),
@@ -668,3 +672,225 @@ def test_vm_tier_topology_passes_dependency_vars(tmp_path: Path) -> None:
     assert captured_vars["dependency_ports"] == [5432]
     assert captured_vars["max_run_duration_s"] == 5400
     assert (work_dir / "tf" / "vm-tier" / ".terraform.lock.hcl").is_file()
+
+
+def test_placement_retries_transient_sa_propagation_in_same_zone(tmp_path: Path) -> None:
+    client = FakeCloudClient()
+    clock = _FakeClock()
+    sleep_calls: list[float] = []
+    zone_calls: list[str] = []
+
+    def record_sleep(sec: float) -> None:
+        sleep_calls.append(sec)
+        clock.sleep(sec)
+
+    outcomes = [
+        (1, "", "googleapi: Error 404: Service account pb-20261204-031500-abc1234@demo.iam.gserviceaccount.com does not exist."),
+        (1, "", "googleapi: Error 400: The service account pb-20261204-031500-abc1234@... was not found"),
+        (0, "Apply complete!", ""),
+    ]
+    idx = 0
+
+    def fake_run(cmd, **_kwargs):
+        nonlocal idx
+        sub = cmd[2]
+        chdir = Path(cmd[1].split("=", 1)[1])
+        if sub == "init":
+            (chdir / ".terraform").mkdir(exist_ok=True)
+            return CmdResult(args=tuple(cmd), returncode=0, stdout="ok", stderr="", duration_s=0.01)
+        if sub == "apply":
+            vd = json.loads((chdir / "terraform.tfvars.json").read_text(encoding="utf-8"))
+            zone_calls.append(vd["zone"])
+            rc, out, err = outcomes[idx]
+            idx += 1
+            if rc == 0:
+                (chdir / "terraform.tfstate").write_text(json.dumps({"resources": [{"type": "vm"}]}))
+            return CmdResult(args=tuple(cmd), returncode=rc, stdout=out, stderr=err, duration_s=0.01)
+        if sub == "output":
+            vd = json.loads((chdir / "terraform.tfvars.json").read_text(encoding="utf-8"))
+            return CmdResult(
+                args=tuple(cmd),
+                returncode=0,
+                stdout=json.dumps(_fake_tf_outputs(vd["zone"], vd["epoch"], vd["bucket_name"])),
+                stderr="",
+                duration_s=0.01,
+            )
+        raise AssertionError(cmd)
+
+    tf = TerraformRunner(client, run_fn=fake_run)
+    staged = tf.stage_workspace(REPO_ROOT, "vm-pair", tmp_path / "tf")
+    res = provision_with_failover(
+        tf,
+        staged,
+        base_vars={"project_id": "demo-proj", "region": "us-central1", "bucket_name": f"perfbench-{RUN_ID}-12345678", "provisioning": "spot"},
+        zones=("us-central1-a", "us-central1-b"),
+        epoch=1,
+        transient_retries=3,
+        transient_backoff_s=20.0,
+        sleep_fn=record_sleep,
+        clock_fn=clock.monotonic,
+    )
+    assert res.zone == "us-central1-a"
+    assert res.attempts == 3
+    assert zone_calls == ["us-central1-a", "us-central1-a", "us-central1-a"]
+    assert sleep_calls == [20.0, 20.0]
+
+    # Exhausting 3 transient tries stops loudly instead of looping
+    exhaust_calls: list[str] = []
+
+    def always_transient(cmd, **_kwargs):
+        sub = cmd[2]
+        if sub == "apply":
+            exhaust_calls.append(sub)
+            return CmdResult(
+                args=tuple(cmd),
+                returncode=1,
+                stdout="",
+                stderr="googleapi: Error 404: Service account pb-x@demo.iam.gserviceaccount.com not found",
+                duration_s=0.01,
+            )
+        return CmdResult(args=tuple(cmd), returncode=0, stdout="", stderr="", duration_s=0.01)
+
+    tf_fail = TerraformRunner(client, run_fn=always_transient)
+    with pytest.raises(BenchError, match="after 3 transient attempt"):
+        provision_with_failover(
+            tf_fail,
+            staged,
+            base_vars={"project_id": "demo-proj", "region": "us-central1", "bucket_name": f"perfbench-{RUN_ID}-12345678"},
+            zones=("us-central1-a", "us-central1-b"),
+            epoch=1,
+            transient_retries=3,
+            transient_backoff_s=20.0,
+            sleep_fn=clock.sleep,
+            clock_fn=clock.monotonic,
+        )
+    assert len(exhaust_calls) == 3
+
+
+def test_collect_diagnostics_captures_serial_for_silent_hosts_and_never_raises(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    client = FakeCloudClient()
+    sut_name = f"perfbench-{RUN_ID}-e1-sut"
+    lg_name = f"perfbench-{RUN_ID}-e1-loadgen"
+    client.serial_outputs[sut_name] = "[bootstrap] apt-get failed: NAT timeout\n"
+    client.serial_outputs[lg_name] = "[bootstrap] loadgen started\n"
+
+    def fake_run(cmd, **_kwargs):
+        sub = cmd[2]
+        chdir = Path(cmd[1].split("=", 1)[1])
+        if sub == "init":
+            (chdir / ".terraform").mkdir(exist_ok=True)
+            return CmdResult(args=tuple(cmd), returncode=0, stdout="ok", stderr="", duration_s=0.01)
+        if sub == "apply":
+            (chdir / "terraform.tfstate").write_text(json.dumps({"resources": [{"type": "vm"}]}))
+            return CmdResult(args=tuple(cmd), returncode=0, stdout="Apply complete!", stderr="", duration_s=0.01)
+        if sub == "output":
+            vd = json.loads((chdir / "terraform.tfvars.json").read_text(encoding="utf-8"))
+            return CmdResult(
+                args=tuple(cmd),
+                returncode=0,
+                stdout=json.dumps(_fake_tf_outputs(vd["zone"], vd["epoch"], vd["bucket_name"])),
+                stderr="",
+                duration_s=0.01,
+            )
+        raise AssertionError(cmd)
+
+    tf = TerraformRunner(client, run_fn=fake_run)
+    provider = GcpProvider(client=client, tf_runner=tf)
+    work_dir = tmp_path / "work"
+    job = _sample_job()
+    pf = provider.preflight(
+        PreflightRequest(repo_root=REPO_ROOT, run_id=RUN_ID, job=job, work_dir=work_dir, project="demo-proj", zones=("us-central1-a",))
+    )
+    prov = provider.provision(ProvisionRequest(repo_root=REPO_ROOT, run_id=RUN_ID, job=job, preflight=pf, work_dir=work_dir))
+
+    bus = FileBus(tmp_path / "bus")
+    # loadgen wrote a heartbeat; sut NEVER wrote a heartbeat
+    bus.put_json("heartbeat/loadgen.json", {"ts": "2026-12-04T00:00:00Z", "epoch": 1, "phase": "tools"})
+
+    req = SimpleNamespace(
+        repo_root=REPO_ROOT,
+        run_id=RUN_ID,
+        work_dir=work_dir,
+        bus=bus,
+        project="demo-proj",
+        region="us-central1",
+        zone="us-central1-a",
+        provision=prov,
+        log=None,
+    )
+    saved = provider.collect_diagnostics(req)
+    assert saved == [work_dir / "logs" / "serial-sut.log"]
+    assert "NAT timeout" in (work_dir / "logs" / "serial-sut.log").read_text(encoding="utf-8")
+    assert not (work_dir / "logs" / "serial-loadgen.log").exists()
+    assert client.serial_calls == [("us-central1-a", sut_name, 1)]
+
+    # Direct (work_dir, bus, ...) signature confirmed with core #86 works identically
+    saved_direct = provider.collect_diagnostics(
+        work_dir, bus, project="demo-proj", provision=prov
+    )
+    assert saved_direct == [work_dir / "logs" / "serial-sut.log"]
+
+    # Must never raise even if gcloud serial fetch throws
+    client.fail_serial_names.add(sut_name)
+    saved2 = provider.collect_diagnostics(req)
+    assert saved2 == []
+
+
+def test_supervise_tcp_timeout_failure_names_firewall_rule(tmp_path: Path) -> None:
+    client = FakeCloudClient()
+    clock = _FakeClock()
+    bus = FileBus(tmp_path / "bus")
+
+    def fake_run(cmd, **_kwargs):
+        sub = cmd[2]
+        chdir = Path(cmd[1].split("=", 1)[1])
+        if sub == "init":
+            (chdir / ".terraform").mkdir(exist_ok=True)
+            return CmdResult(args=tuple(cmd), returncode=0, stdout="ok", stderr="", duration_s=0.01)
+        if sub == "apply":
+            vd = json.loads((chdir / "terraform.tfvars.json").read_text(encoding="utf-8"))
+            (chdir / "terraform.tfstate").write_text(json.dumps({"resources": [{"type": "vm"}]}))
+            client.instances = [
+                {"name": f"perfbench-{RUN_ID}-e{vd['epoch']}-sut", "zone": vd["zone"], "status": "RUNNING"},
+                {"name": f"perfbench-{RUN_ID}-e{vd['epoch']}-loadgen", "zone": vd["zone"], "status": "RUNNING"},
+            ]
+            return CmdResult(args=tuple(cmd), returncode=0, stdout="Apply complete!", stderr="", duration_s=0.01)
+        if sub == "output":
+            vd = json.loads((chdir / "terraform.tfvars.json").read_text(encoding="utf-8"))
+            return CmdResult(
+                args=tuple(cmd),
+                returncode=0,
+                stdout=json.dumps(_fake_tf_outputs(vd["zone"], vd["epoch"], vd["bucket_name"])),
+                stderr="",
+                duration_s=0.01,
+            )
+        raise AssertionError(cmd)
+
+    tf = TerraformRunner(client, run_fn=fake_run)
+    provider = GcpProvider(client=client, tf_runner=tf, clock_fn=clock.monotonic, wall_fn=clock.time, sleep_fn=clock.sleep)
+    work_dir = tmp_path / "work"
+    job = _sample_job()
+    pf = provider.preflight(
+        PreflightRequest(repo_root=REPO_ROOT, run_id=RUN_ID, job=job, work_dir=work_dir, project="demo-proj", zones=("us-central1-a",))
+    )
+    prov = provider.provision(ProvisionRequest(repo_root=REPO_ROOT, run_id=RUN_ID, job=job, preflight=pf, work_dir=work_dir))
+    bus.put_json(
+        "status/failed.json",
+        {"role": "loadgen", "epoch": 1, "phase": "conformance", "error": "TCP connect timed out to 10.42.0.2:8080", "log_tail": ""},
+    )
+    sup = provider.supervise(
+        SuperviseRequest(
+            repo_root=REPO_ROOT,
+            run_id=RUN_ID,
+            job=job,
+            bus=bus,
+            preflight=pf,
+            provision=prov,
+            work_dir=work_dir,
+        )
+    )
+    assert sup.ok is False
+    assert sup.status == "failed"
+    assert f"perfbench-{RUN_ID}-loadgen-to-sut" in (sup.hint or "")

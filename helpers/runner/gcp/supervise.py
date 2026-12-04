@@ -171,6 +171,7 @@ def supervise_run(
     initial_epoch: EpochInfo,
     replace_hosts: Callable[[int, str], EpochInfo],
     pricing: PricingSnapshot | None,
+    run_id: str = "",
     budget_usd: float = DEFAULT_BUDGET_USD,
     run_timeout_s: float = 5400.0,
     poll_s: float = DEFAULT_POLL_S,
@@ -236,15 +237,20 @@ def supervise_run(
         if isinstance(failed, Mapping):
             role = failed.get("role", "unknown")
             phase = failed.get("phase", "unknown")
-            err = failed.get("error", "agent reported permanent failure")
+            err = str(failed.get("error") or "agent reported permanent failure")
             tail = str(failed.get("log_tail") or "").strip()
             detail = f"Host agent {role} failed during {phase}: {err}"
             if tail:
                 detail += f"\n--- log tail ---\n{tail}"
-            raise BenchError(
-                detail,
-                hint="Inspect agent logs in .bench_work/runs/<run_id>/logs/ or fix the failing candidate/workload.",
-            )
+            hint = "Inspect agent logs in .bench_work/runs/<run_id>/bus/logs/ or fix the failing candidate/workload."
+            err_lower = err.lower()
+            if any(tok in err_lower for tok in ("timed out", "timeout", "connect", "unreachable")):
+                fw_rule = f"perfbench-{run_id}-loadgen-to-sut" if run_id else "perfbench-<run_id>-loadgen-to-sut"
+                hint = (
+                    f"Network path between loadgen and SUT may be blocked; check firewall rule "
+                    f"{fw_rule} and saved logs under .bench_work/runs/<run_id>/bus/logs/."
+                )
+            raise BenchError(detail, hint=hint)
 
         if elapsed_s >= run_timeout_s:
             raise RunTimeoutError(

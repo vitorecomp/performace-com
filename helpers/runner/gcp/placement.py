@@ -1,4 +1,4 @@
-"""Multi-zone placement loop and capacity vs fatal error classification (contract 14.2)."""
+"""Multi-zone placement loop and capacity/transient/fatal error classification (contract 14.2)."""
 
 from __future__ import annotations
 
@@ -10,14 +10,17 @@ from typing import Any, Literal
 from helpers.common.errors import BenchError
 from helpers.runner.gcp.terraform import StagedTerraform, TerraformError, TerraformRunner
 
-ErrorKind = Literal["capacity", "fatal"]
+ErrorKind = Literal["capacity", "transient", "fatal"]
 
-# Checked FIRST: errors that cycling zones in the same region cannot fix
-# (auth/permission, billing/API, regional quota, org policy). Note: HTTP 400 /
-# bad-request markers are intentionally NOT placed ahead of _CAPACITY_MARKERS
-# because Compute Engine wraps zonal stockouts in HTTP 400 (for example
-# `googleapi: Error 400: ... ZONE_RESOURCE_POOL_EXHAUSTED`); genuine bad-request
-# errors fall through to the "fatal" default when no capacity marker matches.
+DEFAULT_TRANSIENT_RETRIES = 3
+DEFAULT_TRANSIENT_BACKOFF_S = 20.0
+
+# Checked FIRST: errors that retrying or cycling zones in the same region cannot fix
+# (auth/permission, billing/API, regional quota, org policy). Note: HTTP 400 / 404
+# are NOT placed ahead of _CAPACITY_MARKERS / _TRANSIENT_MARKERS because Compute
+# Engine wraps zonal stockouts in HTTP 400 (`ZONE_RESOURCE_POOL_EXHAUSTED`) and
+# newly-created service account propagation lag in HTTP 400/404 ("service account
+# ... not found"). Genuine bad-request errors fall through to the "fatal" default.
 _FATAL_MARKERS: tuple[str, ...] = (
     # Permission / auth / billing / API
     "PERMISSION_DENIED",
@@ -43,7 +46,7 @@ _FATAL_MARKERS: tuple[str, ...] = (
     "VIOLATES ORGANIZATION POLICY",
     "REQUIREOSLOGIN",
     "CONSTRAINT ",
-    # Explicit invalid-config / conflict codes (not generic HTTP 400)
+    # Explicit invalid-config / conflict codes (not generic HTTP 400/404)
     "INVALID_ARGUMENT",
     "INVALID_VALUE",
     "INVALID_PARAMETER",
@@ -66,6 +69,20 @@ _CAPACITY_MARKERS: tuple[str, ...] = (
     "MACHINE TYPE UNAVAILABLE",
 )
 
+# Retryable in the SAME zone (3 tries, 20s apart): IAM / service-account propagation
+# lag and transient backend errors.
+_TRANSIENT_MARKERS: tuple[str, ...] = (
+    "IAM PROPAGATION",
+    "BACKEND ERROR",
+    "INTERNAL ERROR",
+    "ERROR 500",
+    "ERROR 502",
+    "ERROR 503",
+    "ERROR 504",
+    "SERVICE_UNAVAILABLE",
+    "DEADLINE_EXCEEDED",
+)
+
 
 @dataclass(frozen=True)
 class PlacementResult:
@@ -77,17 +94,30 @@ class PlacementResult:
     outputs: dict[str, Any]
 
 
-def classify_terraform_error(error_text: str) -> ErrorKind:
-    """Classify a Terraform/GCP apply error as retryable 'capacity' or stop-at-once 'fatal'.
+def _is_transient_service_account_error(upper: str) -> bool:
+    return "SERVICE ACCOUNT" in upper and any(
+        tok in upper for tok in ("NOT FOUND", "DOES NOT EXIST", "NOT_FOUND")
+    )
 
-    Fatal markers (permission, quota, org policy, bad request) take strict
-    precedence over capacity markers so non-retryable errors always stop at once.
+
+def classify_terraform_error(error_text: str) -> ErrorKind:
+    """Classify a Terraform/GCP apply error as 'capacity', 'transient', or 'fatal'.
+
+    - Fatal markers (permission, quota, org policy, invalid config) take strict
+      precedence so non-retryable errors always stop at once.
+    - Capacity errors cycle to the next zone.
+    - Transient errors (e.g. freshly created service account propagation lag)
+      retry in the same zone (3 tries, 20 s apart).
     """
     upper = error_text.upper()
     if any(tok in upper for tok in _FATAL_MARKERS):
         return "fatal"
     if any(tok in upper for tok in _CAPACITY_MARKERS):
         return "capacity"
+    if _is_transient_service_account_error(upper) or any(
+        tok in upper for tok in _TRANSIENT_MARKERS
+    ):
+        return "transient"
     return "fatal"
 
 
@@ -125,6 +155,8 @@ def provision_with_failover(
     avoid_zone: str | None = None,
     max_rounds: int = 0,
     backoff_s: float = 15.0,
+    transient_retries: int = DEFAULT_TRANSIENT_RETRIES,
+    transient_backoff_s: float = DEFAULT_TRANSIENT_BACKOFF_S,
     deadline_monotonic: float | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     clock_fn: Callable[[], float] = time.monotonic,
@@ -135,6 +167,9 @@ def provision_with_failover(
     - Capacity errors log one line per attempt, move to the next zone, and keep
       cycling (sleeping ``backoff_s`` between full rounds) until placed or
       ``deadline_monotonic`` / ``max_rounds`` (when > 0) is reached.
+    - Transient errors (such as newly-created service account propagation lag)
+      retry in the same zone up to ``transient_retries`` attempts,
+      ``transient_backoff_s`` apart, before failing loudly.
     - Permission, quota, org policy, and bad-request errors stop at once with
       the provider's message.
     """
@@ -146,6 +181,7 @@ def provision_with_failover(
         )
 
     provisioning = str(base_vars.get("provisioning") or "spot")
+    max_transient = max(1, transient_retries)
     attempts = 0
     round_idx = 0
     last_err: TerraformError | None = None
@@ -164,44 +200,72 @@ def provision_with_failover(
         for zone in ordered:
             if deadline_monotonic is not None and clock_fn() >= deadline_monotonic:
                 break
-            attempts += 1
-            if emit is not None:
-                emit(
-                    f"[placement] attempt {attempts}: trying {zone} "
-                    f"(epoch {epoch}, {provisioning})"
-                )
-            tf_vars = dict(base_vars)
-            tf_vars["zone"] = zone
-            tf_vars["epoch"] = epoch
-            try:
-                outputs = tf.apply(
-                    staged,
-                    tf_vars,
-                    log_dir=log_dir,
-                    tag=f"e{epoch}-a{attempts}-{zone}",
-                    verbose=verbose,
-                )
-                return PlacementResult(
-                    zone=zone,
-                    epoch=epoch,
-                    attempts=attempts,
-                    outputs=outputs,
-                )
-            except TerraformError as exc:
-                last_err = exc
-                raw_text = exc.output or exc.message
-                kind = classify_terraform_error(raw_text)
-                if kind == "fatal":
-                    raise BenchError(
-                        f"Provisioning stopped in {zone} (non-retryable error): {exc.message}",
-                        hint=exc.hint
-                        or "Fix the permission, quota, policy, or configuration error and retry.",
-                    ) from exc
+            transient_tries = 0
+            while True:
+                if deadline_monotonic is not None and clock_fn() >= deadline_monotonic:
+                    break
+                attempts += 1
                 if emit is not None:
                     emit(
-                        f"[placement] {zone} unavailable (capacity): "
-                        f"{_short_reason(raw_text)}; trying next zone."
+                        f"[placement] attempt {attempts}: trying {zone} "
+                        f"(epoch {epoch}, {provisioning})"
                     )
+                tf_vars = dict(base_vars)
+                tf_vars["zone"] = zone
+                tf_vars["epoch"] = epoch
+                try:
+                    outputs = tf.apply(
+                        staged,
+                        tf_vars,
+                        log_dir=log_dir,
+                        tag=f"e{epoch}-a{attempts}-{zone}",
+                        verbose=verbose,
+                    )
+                    return PlacementResult(
+                        zone=zone,
+                        epoch=epoch,
+                        attempts=attempts,
+                        outputs=outputs,
+                    )
+                except TerraformError as exc:
+                    last_err = exc
+                    raw_text = exc.output or exc.message
+                    kind = classify_terraform_error(raw_text)
+                    if kind == "fatal":
+                        raise BenchError(
+                            f"Provisioning stopped in {zone} (non-retryable error): {exc.message}",
+                            hint=exc.hint
+                            or "Fix the permission, quota, policy, or configuration error and retry.",
+                        ) from exc
+                    if kind == "transient":
+                        transient_tries += 1
+                        if transient_tries >= max_transient:
+                            raise BenchError(
+                                f"Provisioning failed in {zone} after {transient_tries} transient "
+                                f"attempt(s): {exc.message}",
+                                hint=exc.hint
+                                or "Retry the run; if service account IAM propagation keeps failing, check IAM permissions.",
+                            ) from exc
+                        if emit is not None:
+                            emit(
+                                f"[placement] {zone} hit transient error "
+                                f"({transient_tries}/{max_transient}): {_short_reason(raw_text)}; "
+                                f"retrying same zone in {int(transient_backoff_s)}s."
+                            )
+                        if transient_backoff_s > 0:
+                            wait = transient_backoff_s
+                            if deadline_monotonic is not None:
+                                wait = min(wait, max(0.0, deadline_monotonic - clock_fn()))
+                            if wait > 0:
+                                sleep_fn(wait)
+                        continue
+                    # Capacity error: move to next zone
+                    if emit is not None:
+                        emit(
+                            f"[placement] {zone} unavailable (capacity): "
+                            f"{_short_reason(raw_text)}; trying next zone."
+                        )
+                    break
 
         round_idx += 1
         if deadline_monotonic is not None and clock_fn() >= deadline_monotonic:

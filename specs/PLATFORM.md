@@ -554,9 +554,13 @@ KPIs of a unit:
 | `startup_ms` | From 5, step 1. |
 | `usd_per_million_requests`, `usd_per_million_requests_spot` | `sut price per hour / (max_rps_within_slo * 3600) * 1e6`, on-demand and Spot list price of the snapshot; `null` without a price. Added at run level. |
 
-`saturated` is true when some stage misses the SLO, or delivers less than 90 %
-of its `offered_rps`, or has `sut_cpu_pct.total >= 95`. A unit that is not
-saturated gets the warning `not_saturated`: the ramp ended before the SUT
+Let `E` be the stages that are not `loadgen_limited`, in order. `saturated` is true
+when `E` is not empty and at least one holds: (1) no stage of `E` meets the SLO,
+or the stage of `max_rps_within_slo` is not the last stage of `E`; (2) some
+stage of `E` has `sut_cpu_pct.total >= 95`; (3) plateau: with `last` = the last
+stage of `E` and `ref` = the latest earlier stage of `E` with
+`clients <= 0.8 * clients(last)`, `rps(last) < 1.05 * rps(ref)`. A unit that is
+not saturated gets the warning `not_saturated`: the ramp ended before the SUT
 reached its limit, so its throughput KPIs are lower bounds and MUST NOT be used
 to rank candidates.
 

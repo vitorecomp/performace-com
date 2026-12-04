@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import importlib
 import sys
 import traceback
 from pathlib import Path
@@ -19,7 +18,7 @@ from helpers.runner.plan import build_plan, format_plan
 from helpers.runner.provider import DestroyRequest
 from helpers.runner.results import collect_from_bus, finalize_run_outputs, register
 from helpers.runner.scaffold import scaffold_benchmark
-from helpers.runner.schema_utils import open_runner_bus
+from helpers.runner.schema_utils import import_feature_module, open_runner_bus
 from helpers.runner.validate import CheckResult, run_validate
 
 
@@ -28,13 +27,7 @@ def _repo_root() -> Path:
 
 
 def _load_mod(module_name: str, feature: str) -> Any:
-    try:
-        return importlib.import_module(module_name)
-    except ImportError as exc:
-        raise BenchError(
-            f"Module {module_name!r} is required for `{feature}` but is not available.",
-            hint="Check that all platform packages are present.",
-        ) from exc
+    return import_feature_module(module_name, feature)
 
 
 def _format_check(res: CheckResult) -> str:

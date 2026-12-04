@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import importlib
 import re
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any
 import yaml
 
 from helpers.common.bus import Bus, gcloud_token_provider, open_bus
-from helpers.common.errors import ManifestError
+from helpers.common.errors import BenchError, ManifestError
 
 SCHEMA_VERSION = 1
 DIGEST_RE = re.compile(r"^.+@sha256:[0-9a-f]{64}$")
@@ -262,4 +263,27 @@ def open_runner_bus(
     if provider is None and url.startswith("gs://"):
         provider = gcloud_token_provider()
     return open_bus(url, token_provider=provider)
+
+
+def import_feature_module(
+    module_name: str,
+    feature: str,
+    *,
+    missing_self_hint: str | None = None,
+) -> Any:
+    """Import module_name or raise BenchError naming the actual module that failed."""
+    try:
+        return importlib.import_module(module_name)
+    except ImportError as exc:
+        failed_name = getattr(exc, "name", None) or module_name
+        if failed_name != module_name:
+            msg = (
+                f"Failed to import {module_name!r} for `{feature}`: "
+                f"module {failed_name!r} failed to import ({exc})."
+            )
+            hint = f"Install or fix module {failed_name!r} (or run in the project virtualenv)."
+        else:
+            msg = f"Module {failed_name!r} is required for `{feature}` ({exc})."
+            hint = missing_self_hint or f"Ensure module {failed_name!r} is available on PYTHONPATH."
+        raise BenchError(msg, hint=hint) from exc
 
