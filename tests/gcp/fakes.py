@@ -69,6 +69,8 @@ class FakeCloudClient:
     serial_outputs: dict[str, str] = field(default_factory=dict)
     serial_calls: list[tuple[str, str, int]] = field(default_factory=list)
     fail_serial_names: set[str] = field(default_factory=set)
+    adc_probe_calls: list[tuple[str, str]] = field(default_factory=list)
+    adc_probe_error: Exception | None = None
 
     def which(self, tool: str) -> str | None:
         return f"/usr/bin/{tool}" if tool in self.tools else None
@@ -79,6 +81,11 @@ class FakeCloudClient:
     def print_access_token(self) -> str:
         self.token_counter += 1
         return f"{self.token_prefix}-{self.token_counter}"
+
+    def verify_adc_endpoints(self, project_id: str, region: str) -> None:
+        self.adc_probe_calls.append((project_id, region))
+        if self.adc_probe_error is not None:
+            raise self.adc_probe_error
 
     def describe_project(self, project_id: str) -> dict[str, Any] | None:
         return self.projects.get(project_id)

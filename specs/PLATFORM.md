@@ -297,8 +297,8 @@ def open_bus(url: str, *, token_provider: Callable[[], str] | None = None) -> Bu
 - `file:///abs/dir`: a directory; writes are atomic (temporary file, then rename).
 - `gs://bucket/prefix`: the GCS JSON API over HTTPS with `http.client` or
   `urllib`. On a host the token comes from the metadata server; the runner
-  passes a provider that calls `gcloud auth print-access-token`. No `gcloud` or
-  `gsutil` process is ever started on a benchmark host.
+  passes a provider that calls `gcloud auth application-default print-access-token`.
+  No `gcloud` or `gsutil` process is ever started on a benchmark host.
 
 Keys:
 
@@ -760,6 +760,12 @@ with `"runs": []`.
   the Terraform files of that run.
 - No project id, bucket name, account or other identifier is ever written to a
   tracked file.
+- Terraform uses Application Default Credentials through the provider's own
+  discovery (the runner never sets `GOOGLE_OAUTH_ACCESS_TOKEN`, so caller
+  `GOOGLE_APPLICATION_CREDENTIALS` or `gcloud auth application-default login`
+  works unchanged). Preflight proves those ADC credentials before confirmation
+  with read-only calls to the Compute (`regions.get`) and Storage
+  (`buckets.list` with `maxResults=1`) endpoints.
 
 ### 14.2 Placement, preemption, budget
 
@@ -814,6 +820,14 @@ warning, never a guess.
   and the Spot machine above still ran, so preflight MUST NOT treat a zero
   `PREEMPTIBLE_CPUS` as a blocker.
 - Startup scripts run with `HOME` unset: the bootstrap script sets `HOME=/root`.
+- Checked on 2026-12-04: plain Google Cloud API endpoints (`compute`, `storage`,
+  `iam` — used by Terraform and the GCS bus) reject user login tokens from
+  `gcloud auth print-access-token` with HTTP 401 `ACCESS_TOKEN_TYPE_UNSUPPORTED`,
+  whereas Application Default Credentials (`gcloud auth application-default
+  print-access-token`) succeed (HTTP 200). `gcloud auth login` covers the
+  `gcloud` CLI calls (preflight, cleanup audit, serial console), and
+  `gcloud auth application-default login` is required for Terraform and the
+  runner's GCS bus.
 
 ## 15. `./bench validate`
 

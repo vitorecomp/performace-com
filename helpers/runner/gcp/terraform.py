@@ -1,10 +1,11 @@
-"""Quiet-by-default Terraform wrapper with per-invocation fresh OAuth tokens.
+"""Quiet-by-default Terraform wrapper using Application Default Credentials (ADC).
 
 Stages a per-run copy of the Terraform modules under
 ``.bench_work/runs/<run_id>/tf/``, writes ``terraform.tfvars.json`` for
-idempotent later ``./bench destroy <run_id>``, saves full logs under
-``.bench_work/runs/<run_id>/logs/``, and mints a fresh
-``GOOGLE_OAUTH_ACCESS_TOKEN`` for every Terraform invocation.
+idempotent later ``./bench destroy <run_id>``, and saves full logs under
+``.bench_work/runs/<run_id>/logs/``. Never injects ``GOOGLE_OAUTH_ACCESS_TOKEN``:
+Terraform discovers ADC (including any caller ``GOOGLE_APPLICATION_CREDENTIALS``)
+through the Google provider itself.
 """
 
 from __future__ import annotations
@@ -20,7 +21,6 @@ from typing import Any
 
 from helpers.common.errors import BenchError
 from helpers.common.proc import CmdResult, run as proc_run
-from helpers.runner.gcp.client import CloudClient
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 _SUMMARY_PREFIXES = ("Apply complete!", "Destroy complete!", "No changes.", "Plan:")
@@ -78,17 +78,15 @@ def _ignore_tf_runtime(_src: str, names: list[str]) -> set[str]:
 
 
 class TerraformRunner:
-    """Runs Terraform with fresh OAuth tokens, local state, and run-folder logs."""
+    """Runs Terraform with provider-discovered ADC, local state, and run-folder logs."""
 
     def __init__(
         self,
-        client: CloudClient,
         *,
         run_fn: Callable[..., CmdResult] | None = None,
         emit: Callable[[str], None] | None = None,
         timeout_s: float = 900.0,
     ) -> None:
-        self._client = client
         self._run = run_fn or proc_run
         self._emit = emit
         self._timeout_s = timeout_s
@@ -147,7 +145,7 @@ class TerraformRunner:
             encoding="utf-8",
         )
 
-    def _build_env(self, *, need_token: bool) -> tuple[dict[str, str], tuple[str, ...]]:
+    def _build_env(self) -> dict[str, str]:
         env: dict[str, str] = {
             "TF_IN_AUTOMATION": "1",
             "TF_INPUT": "0",
@@ -155,12 +153,7 @@ class TerraformRunner:
         cache_dir = os.environ.get("TF_PLUGIN_CACHE_DIR")
         if cache_dir:
             env["TF_PLUGIN_CACHE_DIR"] = cache_dir
-        redact: tuple[str, ...] = ()
-        if need_token:
-            token = self._client.print_access_token()
-            env["GOOGLE_OAUTH_ACCESS_TOKEN"] = token
-            redact = (token,)
-        return env, redact
+        return env
 
     def _run_tf(
         self,
@@ -171,24 +164,19 @@ class TerraformRunner:
         log_dir: Path | None = None,
         tag: str = "",
         verbose: bool = False,
-        need_token: bool = True,
         fallback_summary: str = "",
     ) -> CmdResult:
-        env, redact = self._build_env(need_token=need_token)
+        env = self._build_env()
         cmd = ["terraform", f"-chdir={root_dir}", *args]
         res = self._run(
             cmd,
             timeout_s=self._timeout_s,
             env=env,
             check=False,
-            redact=redact,
         )
         combined = strip_ansi(
             "\n".join(part for part in (res.stdout.rstrip(), res.stderr.rstrip()) if part)
         )
-        for secret in redact:
-            if secret:
-                combined = combined.replace(secret, "<REDACTED>")
 
         log_path: Path | None = None
         if log_dir is not None:
@@ -240,7 +228,6 @@ class TerraformRunner:
             action="init",
             log_dir=log_dir,
             verbose=verbose,
-            need_token=False,
             fallback_summary="Initialized.",
         )
 
@@ -269,7 +256,6 @@ class TerraformRunner:
             log_dir=log_dir,
             tag=tag,
             verbose=verbose,
-            need_token=True,
             fallback_summary="Apply complete.",
         )
         return self.output(staged.root_dir)
@@ -279,7 +265,6 @@ class TerraformRunner:
             root_dir,
             ["output", "-json", "-no-color"],
             action="output",
-            need_token=False,
         )
         raw = json.loads(res.stdout or "{}")
         if not isinstance(raw, dict):
@@ -331,7 +316,6 @@ class TerraformRunner:
                 log_dir=log_dir,
                 tag=tag,
                 verbose=verbose,
-                need_token=True,
                 fallback_summary="Destroy complete.",
             )
         except TerraformError as exc:
@@ -359,7 +343,6 @@ class TerraformRunner:
                 module_dir,
                 ["validate", "-no-color"],
                 action="validate",
-                need_token=False,
             )
         except TerraformError as exc:
             return False, exc.output or exc.message

@@ -248,22 +248,43 @@ def test_gcs_bus_and_token_providers_against_fake_http(
         server.server_close()
 
 
-def test_gcloud_token_provider(tmp_path: Path) -> None:
+def test_gcloud_token_provider(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     fake_gcloud = tmp_path / "gcloud"
     count_file = tmp_path / "calls.txt"
     fake_gcloud.write_text(
         f"#!/usr/bin/env bash\n"
-        f"echo call >> {count_file}\n"
-        f"if [[ \"$1 $2\" == \"auth print-access-token\" ]]; then echo 'fake-access-token'; exit 0; fi\n"
+        f"n=$(( $(wc -l < {count_file} 2>/dev/null || echo 0) + 1 ))\n"
+        f"echo \"$*\" >> {count_file}\n"
+        f"if [[ \"$*\" == \"auth application-default print-access-token\" ]]; then\n"
+        f"  echo \"fake-adc-token-$n\"\n"
+        f"  exit 0\n"
+        f"fi\n"
         f"exit 1\n",
         encoding="utf-8",
     )
     os.chmod(fake_gcloud, 0o755)
 
-    provider = gcloud_token_provider(gcloud_bin=str(fake_gcloud), cache_ttl_s=60.0)
-    assert provider() == "fake-access-token"
-    assert provider() == "fake-access-token"
-    assert len(count_file.read_text(encoding="utf-8").splitlines()) == 1
+    with caplog.at_level("DEBUG"):
+        provider = gcloud_token_provider(gcloud_bin=str(fake_gcloud), cache_ttl_s=60.0)
+        assert provider() == "fake-adc-token-1"
+        assert provider() == "fake-adc-token-1"
+        assert count_file.read_text(encoding="utf-8").splitlines() == [
+            "auth application-default print-access-token"
+        ]
+
+        # Refresh via invalidate fetches a new ADC token
+        provider.invalidate()
+        assert provider() == "fake-adc-token-2"
+        assert len(count_file.read_text(encoding="utf-8").splitlines()) == 2
+        assert "fake-adc-token" not in caplog.text
+
+    # Non-zero exit raises BusError with ADC login hint
+    failing_gcloud = tmp_path / "fail-gcloud"
+    failing_gcloud.write_text("#!/usr/bin/env bash\necho 'no ADC' >&2\nexit 1\n", encoding="utf-8")
+    os.chmod(failing_gcloud, 0o755)
+    with pytest.raises(BusError, match="no ADC") as excinfo:
+        gcloud_token_provider(gcloud_bin=str(failing_gcloud))()
+    assert "gcloud auth application-default login" in (excinfo.value.hint or "")
 
     bad_provider = gcloud_token_provider(gcloud_bin=str(tmp_path / "missing-gcloud"))
     with pytest.raises(BusError):

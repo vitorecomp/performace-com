@@ -57,7 +57,9 @@ flowchart LR
   - Rust toolchain (`1.96.1`) — only needed if running `helpers/load/ramp-http` unit tests directly on the host
 - **Google Cloud runs (optional)**:
   - A GCP project with Compute Engine, Cloud Storage, IAM, and Resource Manager APIs enabled
-  - `gcloud` CLI authenticated (`gcloud auth login` / `gcloud auth application-default login`)
+  - `gcloud` CLI installed with both logins configured (`gcloud auth login` alone is not enough):
+    - `gcloud auth login` — used for `gcloud` CLI calls during preflight, cleanup audit / `sweep`, and serial console capture
+    - `gcloud auth application-default login` — provides Application Default Credentials (ADC) used by Terraform and the GCS run bus (`GOOGLE_APPLICATION_CREDENTIALS` also works)
 
 No virtual environment is required when `PyYAML` is available in your system Python. To run the unit test suite (`pytest`) or use the `Markdown` package instead of the built-in site renderer, install the optional extras in a Python environment with `pip install -e ".[site,dev]"` (`./bench` automatically uses `.venv/bin/python` when present).
 
