@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from helpers.agent.conformance import run_conformance
 from helpers.agent.containers import ContainerRuntime
 from helpers.common.jsonio import read_json, read_jsonl
 from helpers.load.drivers import ensure_driver_images, run_driver, validate_driver_output
@@ -118,6 +119,23 @@ def test_ramp_http_container_end_to_end(tmp_path: Path) -> None:
 
         driver_all_reqs = sum(iv["requests"] for iv in intervals)
         assert driver_all_reqs == request_count[0]
+
+        # Conformance client and ramp-http must agree on headers_bytes (header lines only).
+        conf_report, conf_sample = run_conformance(
+            "127.0.0.1",
+            port,
+            checks=[
+                {
+                    "name": "hello",
+                    "request": {"method": "GET", "path": "/hello"},
+                    "expect": {"status": 200, "body": "Hello, world!"},
+                }
+            ],
+            scenario_request={"method": "GET", "path": "/hello"},
+        )
+        assert conf_report.ok
+        assert conf_sample is not None
+        assert summary["response_sample"] == conf_sample.to_dict()
     finally:
         rt.cleanup_run()
         server.shutdown()
