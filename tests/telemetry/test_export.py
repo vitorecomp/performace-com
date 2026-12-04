@@ -328,9 +328,12 @@ def test_build_unit_loadgen_limited_stages() -> None:
     ts_points = [98.0, 100.0, 102.0, 104.0, 106.0]
     host_raw = _linear_host_raw(ts_points, lg_user_rate=3.2)  # 20% initially
     # Ramp loadgen user CPU at 12.8 cores/s (80% of 16 vcpus) during [102..106]
+    # while idle drops correspondingly to 3.2 cores/s so all_modes == 16.0 vcpus.
     lg_user = host_raw["loadgen"]["cpu_seconds"]["user"]
+    lg_idle = host_raw["loadgen"]["cpu_seconds"]["idle"]
     # t=98: 0, t=100: 6.4, t=102: 12.8, t=104: 38.4 (+25.6 => 12.8/s = 80%), t=106: 64.0
     lg_user[0], lg_user[1], lg_user[2], lg_user[3], lg_user[4] = 0.0, 6.4, 12.8, 38.4, 64.0
+    lg_idle[0], lg_idle[1], lg_idle[2], lg_idle[3], lg_idle[4] = 0.0, 25.6, 51.2, 57.6, 64.0
 
     intervals = [
         _make_interval(0.0, 2.0, 100.0, 1, "hold", 500, 48_000.0, p99=10.0),
@@ -464,7 +467,15 @@ def test_build_unit_counter_reset() -> None:
     # t=100: 100.0, t=102: 104.0 (+4.0), t=104: 2.0 (reset to 0 at t=103, +2.0 => total delta +2.0 or if reset right at t=102 => +4.0)
     # Using standard reset assumption (reset to 0 => delta = val_after = 2.0 over [102, 104], then +4.0 over [104, 106])
     ts_points = [100.0, 102.0, 104.0, 106.0]
-    host_raw = _linear_host_raw(ts_points, sut_user_rate=2.0, sut_sys_rate=0.0, sut_softirq_rate=0.0, sut_irq_rate=0.0)
+    host_raw = _linear_host_raw(
+        ts_points,
+        sut_user_rate=2.0,
+        sut_sys_rate=0.0,
+        sut_softirq_rate=0.0,
+        sut_irq_rate=0.0,
+        sut_iowait_rate=0.4,
+        sut_idle_rate=1.6,
+    )
     host_raw["sut"]["cpu_seconds"]["user"] = [100.0, 104.0, 2.0, 6.0]
 
     intervals = [
@@ -730,3 +741,195 @@ def test_offered_rps_prefers_think_time_ms_actual_with_fallback() -> None:
     assert unit["stages"][0]["offered_rps"] == pytest.approx(40_000.0)
     # Stage 2 falls back to scenario think_time_ms = 10 ms -> 1000 / 0.01 = 100_000.0
     assert unit["stages"][1]["offered_rps"] == pytest.approx(100_000.0)
+
+
+def test_deliberately_late_reads_use_read_ts_and_fallback() -> None:
+    # Prometheus scrape timestamps are on the 2s grid [98, 100, 102, 104, 106],
+    # but the exporter read at t=102.9 (0.9s late!) while running steady 50% host CPU
+    # (2.0 busy/s, 2.0 idle/s), 40% container CPU (1.6/s), 10 Mbps rx (1.25 MB/s), 25% loadgen.
+    scrape_ts = [98.0, 100.0, 102.0, 104.0, 106.0]
+    read_ts = [98.0, 100.0, 102.9, 104.0, 106.0]
+    host_raw = _linear_host_raw(
+        read_ts,
+        sut_user_rate=1.6,
+        sut_sys_rate=0.4,
+        sut_softirq_rate=0.0,
+        sut_irq_rate=0.0,
+        sut_iowait_rate=0.0,
+        sut_idle_rate=2.0,
+        cont_cpu_rate=1.6,
+        lg_user_rate=4.0,
+        rx_bytes_s=1_250_000.0,
+    )
+    # Overwrite ts with the distorted Prometheus grid timestamps while keeping read_ts exact
+    for section in (
+        host_raw["sut"]["cpu_seconds"],
+        host_raw["sut"]["container_cpu_seconds"],
+        host_raw["sut"]["container_memory_bytes"],
+        host_raw["sut"]["net_bytes"],
+        host_raw["loadgen"]["cpu_seconds"],
+    ):
+        section["ts"] = list(scrape_ts)
+    for section in (
+        host_raw["sut"]["cpu_seconds"],
+        host_raw["sut"]["container_cpu_seconds"],
+        host_raw["sut"]["net_bytes"],
+        host_raw["loadgen"]["cpu_seconds"],
+    ):
+        section["read_ts"] = list(read_ts)
+
+    intervals = [
+        _make_interval(0.0, 2.0, 100.0, 1, "hold", 500, 20_000.0, p99=10.0),
+        _make_interval(2.0, 4.0, 102.0, 1, "hold", 500, 20_000.0, p99=10.0),
+    ]
+    driver_summary = {
+        "load_started_ts": 100.0,
+        "stages": [
+            {
+                "stage": 1, "clients": 500, "duration_s": 4, "measured_s": 4.0,
+                "requests": 80_000, "ok": 80_000, "errors": {}, "error_rate": 0.0,
+                "rps": 20_000.0, "latency_ms": {"p99": 10.0},
+            }
+        ],
+    }
+
+    unit = build_unit(
+        _base_meta(),
+        driver_summary,
+        intervals,
+        host_raw,
+        _base_scenario(),
+        sut_vcpus=4,
+        strict=True,
+    )
+    assert unit["series"]["sut_cpu_pct"]["total"] == pytest.approx([50.0, 50.0])
+    assert unit["series"]["sut_container_cpu_pct"] == pytest.approx([40.0, 40.0])
+    assert unit["series"]["sut_net_mbps"]["rx"] == pytest.approx([10.0, 10.0])
+    assert unit["series"]["loadgen_cpu_pct"] == pytest.approx([25.0, 25.0])
+    assert "cpu_accounting_inconsistent" not in unit["validity"]["warnings"]
+
+    # Without read_ts: self-normalizing fallback (busy / all_modes) STILL recovers 50% host CPU!
+    for section in (
+        host_raw["sut"]["cpu_seconds"],
+        host_raw["sut"]["container_cpu_seconds"],
+        host_raw["sut"]["net_bytes"],
+        host_raw["loadgen"]["cpu_seconds"],
+    ):
+        section.pop("read_ts")
+    unit_fallback = build_unit(
+        _base_meta(),
+        driver_summary,
+        intervals,
+        host_raw,
+        _base_scenario(),
+        sut_vcpus=4,
+        strict=True,
+    )
+    assert unit_fallback["series"]["sut_cpu_pct"]["total"] == pytest.approx([50.0, 50.0])
+    # Stage mean of all_modes over [100, 104] averages 4.000 CPUs -> no stage-level inconsistency
+    assert "cpu_accounting_inconsistent" not in unit_fallback["validity"]["warnings"]
+
+
+def test_cpu_accounting_inconsistent_warning_and_self_normalization() -> None:
+    # Mimic GCP Run 1 stage 6: all_modes sums to 3.52 CPUs (< 97% of 4 vCPUs),
+    # raw host busy = 2.23 CPUs (55.75%), container = 2.49 CPUs (62.25%).
+    # Self-normalizing gives 2.23 / 3.52 = 63.35% (> container 62.25%) + warning!
+    ts_points = [98.0, 100.0, 102.0, 104.0, 106.0]
+    host_raw = _linear_host_raw(
+        ts_points,
+        sut_user_rate=1.23,
+        sut_sys_rate=0.50,
+        sut_softirq_rate=0.50,
+        sut_irq_rate=0.0,
+        sut_iowait_rate=0.0,
+        sut_idle_rate=1.29,  # sum = 3.52 (< 3.88 = 97% of 4)
+        cont_cpu_rate=2.49,
+    )
+    host_raw["sut"]["cpu_seconds"]["read_ts"] = list(ts_points)
+    intervals = [_make_interval(0.0, 2.0, 100.0, 1, "hold", 500, 20_000.0, p99=10.0)]
+    driver_summary = {
+        "load_started_ts": 100.0,
+        "stages": [
+            {
+                "stage": 1, "clients": 500, "duration_s": 2, "measured_s": 2.0,
+                "requests": 40_000, "ok": 40_000, "errors": {}, "error_rate": 0.0,
+                "rps": 20_000.0, "latency_ms": {"p99": 10.0},
+            }
+        ],
+    }
+    unit = build_unit(
+        _base_meta(),
+        driver_summary,
+        intervals,
+        host_raw,
+        _base_scenario(),
+        sut_vcpus=4,
+        strict=True,
+    )
+    assert "cpu_accounting_inconsistent" in unit["validity"]["warnings"]
+    assert unit["validity"]["ok"] is True
+    assert unit["stages"][0]["sut_cpu_pct"] == pytest.approx((2.23 / 3.52) * 100.0)
+    assert unit["stages"][0]["sut_cpu_pct"] > unit["stages"][0]["sut_container_cpu_pct"]
+
+    # Within 3% (e.g. 3.90 CPUs = -2.5% of 4 vCPUs) -> no warning
+    host_ok = _linear_host_raw(
+        ts_points,
+        sut_user_rate=1.6,
+        sut_sys_rate=0.4,
+        sut_softirq_rate=0.0,
+        sut_irq_rate=0.0,
+        sut_iowait_rate=0.0,
+        sut_idle_rate=1.90,  # sum = 3.90 (2.5% off 4.0)
+    )
+    host_ok["sut"]["cpu_seconds"]["read_ts"] = list(ts_points)
+    unit_ok = build_unit(
+        _base_meta(),
+        driver_summary,
+        intervals,
+        host_ok,
+        _base_scenario(),
+        sut_vcpus=4,
+        strict=True,
+    )
+    assert "cpu_accounting_inconsistent" not in unit_ok["validity"]["warnings"]
+
+
+def test_cpu_throttled_warning_requires_one_percent_of_measured_time() -> None:
+    ts_points = [98.0, 100.0, 102.0, 104.0]
+    intervals = [_make_interval(0.0, 2.0, 100.0, 1, "hold", 500, 20_000.0, p99=10.0)]
+    driver_summary = {
+        "load_started_ts": 100.0,
+        "stages": [
+            {
+                "stage": 1, "clients": 500, "duration_s": 20, "measured_s": 20.0,
+                "requests": 400_000, "ok": 400_000, "errors": {}, "error_rate": 0.0,
+                "rps": 20_000.0, "latency_ms": {"p99": 10.0},
+            }
+        ],
+    }
+
+    # 0.18s / 20.0s = 0.9% < 1% -> throttled_s reported, warning NOT raised
+    unit_below = build_unit(
+        _base_meta(),
+        driver_summary,
+        intervals,
+        _linear_host_raw(ts_points, throttled_s=0.18),
+        _base_scenario(),
+        sut_vcpus=4,
+        strict=True,
+    )
+    assert unit_below["validity"]["throttled_s"] == pytest.approx(0.18)
+    assert "cpu_throttled" not in unit_below["validity"]["warnings"]
+
+    # 0.20s / 20.0s = 1.0% >= 1% -> warning raised
+    unit_at = build_unit(
+        _base_meta(),
+        driver_summary,
+        intervals,
+        _linear_host_raw(ts_points, throttled_s=0.20),
+        _base_scenario(),
+        sut_vcpus=4,
+        strict=True,
+    )
+    assert unit_at["validity"]["throttled_s"] == pytest.approx(0.20)
+    assert "cpu_throttled" in unit_at["validity"]["warnings"]

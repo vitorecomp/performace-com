@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import signal
 import sys
+import time
 from typing import Any
 
 
@@ -104,6 +105,7 @@ def render_metrics(
 
     lines.append(f'perfbench_sut_up{{candidate="{cand_label}"}} 1')
 
+    read_ts = time.time()
     cpu_stat = _read_kv_ints(cg_dir / "cpu.stat")
     if cpu_stat is not None:
         lines.extend([
@@ -162,6 +164,12 @@ def render_metrics(
             "# TYPE perfbench_sut_pids gauge",
             f'perfbench_sut_pids{{candidate="{cand_label}"}} {pids}',
         ])
+
+    lines.extend([
+        "# HELP perfbench_sut_read_time_seconds Unix timestamp when the SUT cgroup files were read.",
+        "# TYPE perfbench_sut_read_time_seconds gauge",
+        f'perfbench_sut_read_time_seconds{{candidate="{cand_label}"}} {read_ts:.6f}',
+    ])
 
     return "\n".join(lines) + "\n"
 

@@ -14,6 +14,10 @@ WARNING_DESCRIPTIONS: dict[str, str] = {
     "loadgen_cpu_high": "Load generator CPU exceeded 75% in at least one stage.",
     "errors_above_slo": "Error rate exceeded the configured SLO.",
     "cpu_throttled": "SUT cgroup experienced CPU throttling during the run.",
+    "cpu_accounting_inconsistent": (
+        "Host CPU all-modes rate differed from vCPU count by more than 3% in a measured stage; "
+        "host CPU percentages fell back to self-normalization over all modes."
+    ),
     "telemetry_incomplete": "One or more host telemetry samples were missing.",
     "sut_restarted": "SUT container or process restarted during a unit.",
     "oom_killed": "SUT was terminated by an out-of-memory (OOM) kill.",

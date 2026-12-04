@@ -335,7 +335,7 @@ fn proof_1_exact_request_count_matches_server() {
     assert_eq!(sample.body_bytes, 13);
     assert_eq!(
         sample.headers_bytes,
-        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\n".len()
+        b"Content-Type: text/plain\r\nContent-Length: 13\r\n".len()
     );
 
     println!(

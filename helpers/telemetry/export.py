@@ -7,6 +7,7 @@ from typing import Any
 from helpers.telemetry._series import (
     clamp_pct,
     counter_rate_bucket,
+    counter_times,
     cpu_bucket_pct,
     gauge_bucket,
     max_non_null,
@@ -113,7 +114,7 @@ def build_unit(
     lg_cpu_prep = prepare_cpu_counters(loadgen_raw.get("cpu_seconds") or {})
 
     c_cpu_raw = sut_raw.get("container_cpu_seconds") or {}
-    c_cpu_ts, c_cpu_vals = prepare_series(c_cpu_raw.get("ts"), c_cpu_raw.get("total"))
+    c_cpu_ts, c_cpu_vals = prepare_series(counter_times(c_cpu_raw), c_cpu_raw.get("total"))
     c_cpu_unwrapped = unwrap_counter(c_cpu_vals)
 
     c_mem_raw = sut_raw.get("container_memory_bytes") or {}
@@ -121,13 +122,14 @@ def build_unit(
     mem_rss_ts, mem_rss_vals = prepare_series(c_mem_raw.get("ts"), c_mem_raw.get("anon"))
 
     net_raw = sut_raw.get("net_bytes") or {}
-    net_rx_ts, net_rx_vals = prepare_series(net_raw.get("ts"), net_raw.get("rx"))
+    net_times = counter_times(net_raw)
+    net_rx_ts, net_rx_vals = prepare_series(net_times, net_raw.get("rx"))
     net_rx_unwrapped = unwrap_counter(net_rx_vals)
-    net_tx_ts, net_tx_vals = prepare_series(net_raw.get("ts"), net_raw.get("tx"))
+    net_tx_ts, net_tx_vals = prepare_series(net_times, net_raw.get("tx"))
     net_tx_unwrapped = unwrap_counter(net_tx_vals)
 
     throt_raw = sut_raw.get("container_throttled_seconds") or {}
-    throt_ts, throt_vals = prepare_series(throt_raw.get("ts"), throt_raw.get("value"))
+    throt_ts, throt_vals = prepare_series(counter_times(throt_raw), throt_raw.get("value"))
     throt_unwrapped = unwrap_counter(throt_vals)
 
     series_t: list[float] = []
@@ -143,6 +145,7 @@ def build_unit(
     series_mem: dict[str, list[float | None]] = {"working_set": [], "rss": []}
     series_net: dict[str, list[float | None]] = {"rx": [], "tx": []}
     series_lg_cpu: list[float | None] = []
+    series_sut_all_modes_rate: list[float | None] = []
 
     interval_phases: list[str] = []
     telemetry_complete = True
@@ -169,7 +172,10 @@ def build_unit(
             val = lat.get(k)
             series_lat[k].append(float(val) if val is not None else None)
 
-        sut_pct = cpu_bucket_pct(sut_cpu_prep, effective_sut_vcpus, b_start, b_end, max_gap_s)
+        sut_pct, sut_all_modes = cpu_bucket_pct(
+            sut_cpu_prep, effective_sut_vcpus, b_start, b_end, max_gap_s
+        )
+        series_sut_all_modes_rate.append(sut_all_modes)
         for k in ("total", "user", "system", "softirq"):
             series_sut_cpu[k].append(sut_pct[k])
             if sut_pct[k] is None:
@@ -203,9 +209,10 @@ def build_unit(
         if rx_mbps is None or tx_mbps is None:
             telemetry_complete = False
 
-        lg_pct = cpu_bucket_pct(lg_cpu_prep, loadgen_vcpus, b_start, b_end, max_gap_s)["total"]
-        series_lg_cpu.append(lg_pct)
-        if lg_pct is None:
+        lg_pct, _ = cpu_bucket_pct(lg_cpu_prep, loadgen_vcpus, b_start, b_end, max_gap_s)
+        lg_total = lg_pct["total"]
+        series_lg_cpu.append(lg_total)
+        if lg_total is None:
             telemetry_complete = False
 
     if strict and not telemetry_complete:
@@ -219,6 +226,7 @@ def build_unit(
     think_time_ms = float(scenario.get("think_time_ms") or 0.0)
 
     stages_out: list[dict[str, Any]] = []
+    cpu_accounting_inconsistent = False
     for drv_stage in driver_summary.get("stages") or []:
         st_num = int(drv_stage["stage"])
         if st_num < 1:
@@ -228,6 +236,13 @@ def build_unit(
             for idx, (s, ph) in enumerate(zip(series_stage, interval_phases))
             if s == st_num and ph == "hold"
         ]
+        st_all_modes = mean_non_null([series_sut_all_modes_rate[i] for i in hold_indices])
+        if (
+            effective_sut_vcpus > 0
+            and st_all_modes is not None
+            and abs(st_all_modes - effective_sut_vcpus) / effective_sut_vcpus > 0.03
+        ):
+            cpu_accounting_inconsistent = True
         st_sut_cpu = mean_non_null([series_sut_cpu["total"][i] for i in hold_indices])
         st_cont_cpu = mean_non_null([series_cont_cpu[i] for i in hold_indices])
         st_mem_mb = mean_non_null([series_mem["working_set"][i] for i in hold_indices])
@@ -356,6 +371,10 @@ def build_unit(
     sut_restarts = int(stop_meta.get("restarts", unit_meta.get("sut_restarts", 0)) or 0)
     oom_killed = bool(stop_meta.get("oom_killed", unit_meta.get("oom_killed", False)))
 
+    unit_measured_s = sum(st["measured_s"] for st in stages_out)
+    if unit_measured_s <= 0.0:
+        unit_measured_s = float((driver_summary.get("totals") or {}).get("measured_s") or 0.0)
+
     warnings: list[str] = []
     if not saturated:
         warnings.append("not_saturated")
@@ -365,8 +384,10 @@ def build_unit(
         warnings.append("loadgen_cpu_high")
     if overall_error_rate > slo_max_err:
         warnings.append("errors_above_slo")
-    if throttled_s is not None and throttled_s > 0.0:
+    if throttled_s is not None and unit_measured_s > 0.0 and throttled_s >= 0.01 * unit_measured_s:
         warnings.append("cpu_throttled")
+    if cpu_accounting_inconsistent:
+        warnings.append("cpu_accounting_inconsistent")
     if not telemetry_complete:
         warnings.append("telemetry_incomplete")
     if sut_restarts > 0:

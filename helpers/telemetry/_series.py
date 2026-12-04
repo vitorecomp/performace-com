@@ -2,10 +2,37 @@
 
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
 from typing import Any
 
-CPU_ACTIVE_MODES: tuple[str, ...] = ("user", "system", "softirq", "irq", "steal", "nice")
+CPU_BUSY_MODES: tuple[str, ...] = ("user", "system", "softirq", "irq", "steal", "nice")
+CPU_ALL_MODES: tuple[str, ...] = (
+    "user",
+    "system",
+    "softirq",
+    "irq",
+    "iowait",
+    "steal",
+    "nice",
+    "idle",
+)
+
+
+@dataclass(frozen=True)
+class PreparedCpu:
+    """Prepared CPU counter series keyed by mode with read-timestamp flag."""
+
+    has_read_ts: bool
+    modes: dict[str, tuple[list[float], list[float], list[float]]]
+
+
+def counter_times(raw: dict[str, Any]) -> list[float] | None:
+    """Prefer counter read timestamps (`read_ts`) over scrape timestamps (`ts`)."""
+    read_ts = raw.get("read_ts")
+    if read_ts:
+        return read_ts
+    return raw.get("ts")
 
 
 def prepare_series(
@@ -54,6 +81,22 @@ def has_gap_in_range(
     i1 = min(len(ts) - 1, bisect_right(ts, b_end))
     for k in range(i0, i1):
         if ts[k + 1] - ts[k] > max_gap_s:
+            return True
+    return False
+
+
+def _has_reset_in_range(
+    ts: list[float],
+    raw_vals: list[float],
+    b_start: float,
+    b_end: float,
+) -> bool:
+    if len(ts) < 2:
+        return False
+    i0 = max(1, bisect_right(ts, b_start))
+    i1 = min(len(ts) - 1, bisect_left(ts, b_end))
+    for k in range(i0, i1 + 1):
+        if raw_vals[k] < raw_vals[k - 1]:
             return True
     return False
 
@@ -131,49 +174,71 @@ def max_non_null(values: list[float | None]) -> float | None:
     return max(clean) if clean else None
 
 
-def prepare_cpu_counters(
-    cpu_seconds: dict[str, Any],
-) -> dict[str, tuple[list[float], list[float]]]:
-    """Prepare unwrapped active CPU mode counter series."""
-    ts_raw = cpu_seconds.get("ts") or []
-    prepared: dict[str, tuple[list[float], list[float]]] = {}
-    for mode in CPU_ACTIVE_MODES:
+def prepare_cpu_counters(cpu_seconds: dict[str, Any]) -> PreparedCpu:
+    """Prepare unwrapped CPU mode counter series using read_ts when present."""
+    has_read_ts = bool(cpu_seconds.get("read_ts"))
+    ts_raw = counter_times(cpu_seconds) or []
+    modes: dict[str, tuple[list[float], list[float], list[float]]] = {}
+    for mode in CPU_ALL_MODES:
         if mode in cpu_seconds:
             ts, vals = prepare_series(ts_raw, cpu_seconds.get(mode))
-            prepared[mode] = (ts, unwrap_counter(vals))
-    return prepared
+            modes[mode] = (ts, vals, unwrap_counter(vals))
+    return PreparedCpu(has_read_ts=has_read_ts, modes=modes)
 
 
 def cpu_bucket_pct(
-    prepared: dict[str, tuple[list[float], list[float]]],
+    prepared: PreparedCpu,
     vcpus: int,
     b_start: float,
     b_end: float,
     max_gap_s: float,
-) -> dict[str, float | None]:
-    """Compute whole-machine CPU percentages (total excludes idle and iowait)."""
-    if vcpus <= 0 or not prepared:
-        return {m: None for m in ("total", "user", "system", "softirq")}
+) -> tuple[dict[str, float | None], float | None]:
+    """Compute whole-machine CPU percentages and all-modes CPU rate.
 
-    rates = {
-        mode: counter_rate_bucket(ts, unwrapped, b_start, b_end, max_gap_s)
-        for mode, (ts, unwrapped) in prepared.items()
-    }
+    Uses vcpus as denominator when read_ts is available and all-modes rate is
+    within 3% of vcpus; otherwise falls back to self-normalizing over all modes
+    (unless a counter reset occurred in this bucket).
+    """
+    if vcpus <= 0 or not prepared.modes:
+        return {m: None for m in ("total", "user", "system", "softirq")}, None
+
+    rates: dict[str, float | None] = {}
+    reset_in_bucket = False
+    for mode, (ts, raw_vals, unwrapped) in prepared.modes.items():
+        rates[mode] = counter_rate_bucket(ts, unwrapped, b_start, b_end, max_gap_s)
+        if _has_reset_in_range(ts, raw_vals, b_start, b_end):
+            reset_in_bucket = True
+
+    busy_present = [m for m in CPU_BUSY_MODES if m in prepared.modes]
     required_present = all(rates.get(m) is not None for m in ("user", "system", "softirq"))
-    all_present = all(v is not None for v in rates.values())
-    if not required_present or not all_present:
+    all_busy_present = all(rates.get(m) is not None for m in busy_present)
+
+    all_modes_rate: float | None = None
+    if "idle" in prepared.modes and all(rates.get(m) is not None for m in prepared.modes):
+        all_modes_rate = sum(v for v in rates.values() if v is not None)
+
+    denom = float(vcpus)
+    if (
+        all_modes_rate is not None
+        and all_modes_rate > 0.0
+        and not reset_in_bucket
+        and (not prepared.has_read_ts or abs(all_modes_rate - vcpus) / vcpus > 0.03)
+    ):
+        denom = all_modes_rate
+
+    if not required_present or not all_busy_present:
         total_pct = None
     else:
-        total_rate = sum(v for v in rates.values() if v is not None)
-        total_pct = clamp_pct((total_rate / vcpus) * 100.0)
+        total_rate = sum(rates[m] for m in busy_present if rates[m] is not None)
+        total_pct = clamp_pct((total_rate / denom) * 100.0)
 
     def _mode_pct(mode: str) -> float | None:
         r = rates.get(mode)
-        return clamp_pct((r / vcpus) * 100.0) if r is not None else None
+        return clamp_pct((r / denom) * 100.0) if r is not None else None
 
     return {
         "total": total_pct,
         "user": _mode_pct("user"),
         "system": _mode_pct("system"),
         "softirq": _mode_pct("softirq"),
-    }
+    }, all_modes_rate

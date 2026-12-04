@@ -87,13 +87,20 @@ def test_real_node_exporter_and_prometheus_collect(tmp_path: Path) -> None:
 
         assert raw["sut"]["vcpus"] >= 1
         assert len(raw["sut"]["cpu_seconds"]["ts"]) >= 2
+        assert len(raw["sut"]["cpu_seconds"]["read_ts"]) == len(raw["sut"]["cpu_seconds"]["ts"])
         assert len(raw["sut"]["container_cpu_seconds"]["ts"]) >= 2
+        assert len(raw["sut"]["container_cpu_seconds"]["read_ts"]) == len(
+            raw["sut"]["container_cpu_seconds"]["ts"]
+        )
         assert raw["sut"]["container_cpu_seconds"]["total"][-1] == pytest.approx(5.0)
         assert raw["sut"]["container_memory_bytes"]["working_set"][-1] == pytest.approx(32_000_000.0)
         assert raw["sut"]["container_pids"]["value"][-1] == pytest.approx(4.0)
         assert len(raw["sut"]["tcp_retrans_segs"]["ts"]) >= 2
         assert raw["loadgen"]["vcpus"] >= 1
         assert len(raw["loadgen"]["cpu_seconds"]["ts"]) >= 2
+        assert len(raw["loadgen"]["cpu_seconds"]["read_ts"]) == len(
+            raw["loadgen"]["cpu_seconds"]["ts"]
+        )
     finally:
         if prom is not None:
             prometheus.stop_prometheus(prom)

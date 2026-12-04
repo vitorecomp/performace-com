@@ -120,7 +120,8 @@ enum BodyFraming {
 #[derive(Debug, Clone, Copy)]
 struct ParsedHead {
     status: u16,
-    headers_len: usize,
+    head_wire_len: usize,
+    headers_bytes: usize,
     framing: BodyFraming,
     should_close: bool,
 }
@@ -128,7 +129,7 @@ struct ParsedHead {
 fn try_parse_head(buf: &[u8], is_head_request: bool) -> Result<Option<ParsedHead>, HttpError> {
     let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut resp = httparse::Response::new(&mut headers);
-    let headers_len = match resp.parse(buf) {
+    let head_wire_len = match resp.parse(buf) {
         Ok(httparse::Status::Complete(n)) => n,
         Ok(httparse::Status::Partial) => return Ok(None),
         Err(e) => return Err(HttpError::Parse(e.to_string())),
@@ -143,8 +144,12 @@ fn try_parse_head(buf: &[u8], is_head_request: bool) -> Result<Option<ParsedHead
     let mut is_chunked = false;
     let mut saw_close = false;
     let mut saw_keep_alive = false;
+    let mut headers_bytes = 0usize;
 
     for h in resp.headers.iter() {
+        // Count header lines only (`Name: value\r\n`), excluding the status line
+        // and the terminating blank line, matching helpers.agent.conformance.
+        headers_bytes += h.name.len() + 2 + h.value.len() + 2;
         if h.name.eq_ignore_ascii_case("transfer-encoding") {
             if let Ok(v) = std::str::from_utf8(h.value) {
                 for tok in v.split(',') {
@@ -199,7 +204,8 @@ fn try_parse_head(buf: &[u8], is_head_request: bool) -> Result<Option<ParsedHead
 
     Ok(Some(ParsedHead {
         status,
-        headers_len,
+        head_wire_len,
+        headers_bytes,
         framing,
         should_close,
     }))
@@ -357,13 +363,13 @@ where
     match head.framing {
         BodyFraming::None => Ok(HttpResponse {
             status: head.status,
-            headers_bytes: head.headers_len,
+            headers_bytes: head.headers_bytes,
             body_bytes: 0,
-            bytes_in: head.headers_len,
+            bytes_in: head.head_wire_len,
             should_close: head.should_close,
         }),
         BodyFraming::ContentLength(cl) => {
-            let already_read_body = filled.saturating_sub(head.headers_len);
+            let already_read_body = filled.saturating_sub(head.head_wire_len);
             let mut remaining = cl.saturating_sub(already_read_body);
             while remaining > 0 {
                 let to_read = remaining.min(buf.len());
@@ -375,21 +381,21 @@ where
             }
             Ok(HttpResponse {
                 status: head.status,
-                headers_bytes: head.headers_len,
+                headers_bytes: head.headers_bytes,
                 body_bytes: cl,
-                bytes_in: head.headers_len + cl,
+                bytes_in: head.head_wire_len + cl,
                 should_close: head.should_close,
             })
         }
         BodyFraming::Chunked => {
             let mut dec = ChunkedDecoder::new();
-            // Process body bytes already sitting in buf[head.headers_len..filled].
-            let mut leftover_len = filled - head.headers_len;
+            // Process body bytes already sitting in buf[head.head_wire_len..filled].
+            let mut leftover_len = filled - head.head_wire_len;
             if leftover_len > 0 {
-                let consumed = dec.feed(&buf[head.headers_len..filled])?;
+                let consumed = dec.feed(&buf[head.head_wire_len..filled])?;
                 let rem = leftover_len - consumed;
                 if rem > 0 {
-                    buf.copy_within(head.headers_len + consumed..filled, 0);
+                    buf.copy_within(head.head_wire_len + consumed..filled, 0);
                 }
                 leftover_len = rem;
             }
@@ -415,14 +421,14 @@ where
             }
             Ok(HttpResponse {
                 status: head.status,
-                headers_bytes: head.headers_len,
+                headers_bytes: head.headers_bytes,
                 body_bytes: dec.decoded_bytes,
-                bytes_in: head.headers_len + dec.wire_bytes,
+                bytes_in: head.head_wire_len + dec.wire_bytes,
                 should_close: head.should_close,
             })
         }
         BodyFraming::UntilEof => {
-            let mut body_bytes = filled.saturating_sub(head.headers_len);
+            let mut body_bytes = filled.saturating_sub(head.head_wire_len);
             loop {
                 let n = stream.read(&mut buf[..]).await?;
                 if n == 0 {
@@ -432,9 +438,9 @@ where
             }
             Ok(HttpResponse {
                 status: head.status,
-                headers_bytes: head.headers_len,
+                headers_bytes: head.headers_bytes,
                 body_bytes,
-                bytes_in: head.headers_len + body_bytes,
+                bytes_in: head.head_wire_len + body_bytes,
                 should_close: true,
             })
         }
@@ -485,7 +491,7 @@ mod tests {
     async fn reads_content_length_response_exact_bytes() {
         let (mut client, mut server) = duplex(1024);
         let raw_resp = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 13\r\n\r\nHello, world!";
-        let expected_hdr_len = raw_resp.len() - 13;
+        let expected_hdr_len = b"Content-Type: text/plain\r\nContent-Length: 13\r\n".len();
 
         let srv = tokio::spawn(async move {
             let mut req = [0u8; 256];
@@ -527,10 +533,33 @@ mod tests {
         srv.await.unwrap();
 
         assert_eq!(resp.status, 200);
-        assert_eq!(resp.headers_bytes, raw_head.len());
+        assert_eq!(resp.headers_bytes, b"Transfer-Encoding: chunked\r\n".len());
         assert_eq!(resp.body_bytes, 13);
         assert_eq!(resp.bytes_in, raw_head.len() + raw_body.len());
         assert!(!resp.should_close);
+    }
+
+    #[tokio::test]
+    async fn reads_204_without_headers_as_zero_header_bytes() {
+        let (mut client, mut server) = duplex(256);
+        let raw_resp = b"HTTP/1.1 204 No Content\r\n\r\n";
+
+        let srv = tokio::spawn(async move {
+            let mut req = [0u8; 256];
+            let _ = server.read(&mut req).await.unwrap();
+            server.write_all(raw_resp).await.unwrap();
+        });
+
+        let mut buf = vec![0u8; 8192];
+        let resp = send_and_read(&mut client, b"GET /empty HTTP/1.1\r\nHost: x\r\n\r\n", &mut buf, false)
+            .await
+            .unwrap();
+        srv.await.unwrap();
+
+        assert_eq!(resp.status, 204);
+        assert_eq!(resp.headers_bytes, 0);
+        assert_eq!(resp.body_bytes, 0);
+        assert_eq!(resp.bytes_in, raw_resp.len());
     }
 
     #[tokio::test]

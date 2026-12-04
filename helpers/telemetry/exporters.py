@@ -24,6 +24,7 @@ NODE_EXPORTER_COLLECTORS: tuple[str, ...] = (
     "netstat",
     "sockstat",
     "filefd",
+    "time",
 )
 
 IMAGES_PATH = Path(__file__).with_name("images.json")
