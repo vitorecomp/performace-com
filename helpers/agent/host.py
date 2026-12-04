@@ -30,6 +30,14 @@ GCP_SYSCTLS: dict[str, str] = {
 
 GCP_NOFILE_LIMIT = 1048576
 
+GCP_BACKGROUND_UNITS: tuple[str, ...] = (
+    "unattended-upgrades.service",
+    "apt-daily.timer",
+    "apt-daily.service",
+    "apt-daily-upgrade.timer",
+    "apt-daily-upgrade.service",
+)
+
 
 class HostPrepError(BenchError):
     """Error during host preparation or metadata collection."""
@@ -39,20 +47,30 @@ def _default_sysctl_apply(key: str, value: str, log: logging.Logger | None) -> N
     proc_run(["sysctl", "-w", f"{key}={value}"], timeout_s=15.0, check=True, log=log)
 
 
+def _default_service_stop(unit: str, log: logging.Logger | None) -> str:
+    res = proc_run(["systemctl", "stop", unit], timeout_s=15.0, check=False, log=log)
+    if res.returncode == 0:
+        return "stopped"
+    detail = (res.stderr or res.stdout or f"rc={res.returncode}").strip().splitlines()[-1]
+    return f"ignored: {detail}"
+
+
 def prepare_host(
     provider: str,
     *,
     sysctl_apply: Callable[[str, str], None] | None = None,
+    service_stop: Callable[[str], str] | None = None,
     limits_path: Path = Path("/etc/security/limits.d/99-perfbench.conf"),
     apply_rlimit: bool = True,
     log: logging.Logger | None = None,
 ) -> dict[str, Any]:
-    """Apply sysctl and file-descriptor limits on `gcp`; no-op on `local`."""
+    """Apply sysctl, limits, and stop background apt units on `gcp`; no-op on `local`."""
     if provider != "gcp":
-        return {"applied": False, "reason": f"provider={provider}", "sysctl": {}, "limits": {}}
+        return {"applied": False, "reason": f"provider={provider}", "sysctl": {}, "limits": {}, "stopped_services": {}}
 
     logger = log or logging.getLogger(__name__)
     applier = sysctl_apply or (lambda k, v: _default_sysctl_apply(k, v, logger))
+    stopper = service_stop or (lambda unit: _default_service_stop(unit, logger))
 
     applied_sysctls: dict[str, str] = {}
     sysctl_errors: dict[str, str] = {}
@@ -63,6 +81,14 @@ def prepare_host(
         except Exception as exc:
             logger.warning("Failed setting sysctl %s=%s: %s", key, val, exc)
             sysctl_errors[key] = str(exc)
+
+    stopped_services: dict[str, str] = {}
+    for unit in GCP_BACKGROUND_UNITS:
+        try:
+            stopped_services[unit] = stopper(unit)
+        except Exception as exc:
+            logger.warning("Ignoring failure stopping %s: %s", unit, exc)
+            stopped_services[unit] = f"ignored: {exc}"
 
     limits_info: dict[str, Any] = {"nofile": GCP_NOFILE_LIMIT}
     if apply_rlimit:
@@ -92,6 +118,7 @@ def prepare_host(
         "applied": True,
         "sysctl": applied_sysctls,
         "limits": limits_info,
+        "stopped_services": stopped_services,
     }
     if sysctl_errors:
         result["sysctl_errors"] = sysctl_errors

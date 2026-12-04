@@ -185,6 +185,8 @@ def test_ownership_guard_refuses_foreign_containers(monkeypatch: pytest.MonkeyPa
             )
         if args[1] == "ps":
             return CmdResult(args=args, returncode=0, stdout="foreign1\n", stderr="", duration_s=0.01)
+        if args[1:3] == ["network", "ls"]:
+            return CmdResult(args=args, returncode=0, stdout="", stderr="", duration_s=0.01)
         raise AssertionError(f"Forbidden command executed on foreign container: {args}")
 
     monkeypatch.setattr("helpers.agent.containers.proc_run", fake_proc_run)
@@ -195,7 +197,7 @@ def test_ownership_guard_refuses_foreign_containers(monkeypatch: pytest.MonkeyPa
     with pytest.raises(ContainerError, match="Refusing to stop/remove"):
         rt.log_tail("foreign_app_db")
     assert rt.cleanup_run() == []
-    assert not any(c[1] in ("stop", "rm") for c in calls)
+    assert not any(c[1] in ("stop", "rm") or c[1:3] == ["network", "rm"] for c in calls)
 
 
 def test_role_scoped_cleanup_does_not_touch_other_role_same_run(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -242,6 +244,57 @@ def test_role_scoped_cleanup_does_not_touch_other_role_same_run(monkeypatch: pyt
         "perfbench-20261204-010000-abc1234-loadgen",
     ]
     assert removed == ["cid-sut", "cid-lg"]
+
+
+def test_exec_and_own_network_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_proc_run(cmd, **kwargs):
+        args = [str(c) for c in cmd]
+        calls.append(args)
+        if args[1:3] == ["network", "inspect"]:
+            if any(c[1:3] == ["network", "create"] for c in calls):
+                return CmdResult(
+                    args=args,
+                    returncode=0,
+                    stdout=json.dumps([{"name": "perfbench-20261204-010000-abc1234-net", "labels": {"perfbench": "true", "perfbench.run": "20261204-010000-abc1234"}}]),
+                    stderr="",
+                    duration_s=0.01,
+                )
+            return CmdResult(args=args, returncode=1, stdout="", stderr="no such network", duration_s=0.01)
+        if args[1:3] == ["network", "ls"]:
+            return CmdResult(args=args, returncode=0, stdout="perfbench-20261204-010000-abc1234-net\n", stderr="", duration_s=0.01)
+        if args[1] == "inspect":
+            return CmdResult(
+                args=args,
+                returncode=0,
+                stdout=json.dumps(
+                    [
+                        {
+                            "Id": "dep1",
+                            "Name": "/perfbench-20261204-010000-abc1234-dep",
+                            "State": {"Running": True, "Pid": 88, "ExitCode": 0, "OOMKilled": False},
+                            "RestartCount": 0,
+                            "Config": {"Labels": {"perfbench": "true", "perfbench.run": "20261204-010000-abc1234", "perfbench.role": "dependency"}},
+                            "NetworkSettings": {"Ports": {}},
+                        }
+                    ]
+                ),
+                stderr="",
+                duration_s=0.01,
+            )
+        if args[1] == "exec":
+            return CmdResult(args=args, returncode=0, stdout="reset ok\n", stderr="", duration_s=0.01)
+        return CmdResult(args=args, returncode=0, stdout="", stderr="", duration_s=0.01)
+
+    monkeypatch.setattr("helpers.agent.containers.proc_run", fake_proc_run)
+    rt = ContainerRuntime("20261204-010000-abc1234", binary="/usr/bin/podman", role="dependency")
+    net_name = rt.ensure_network("net")
+    assert net_name == "perfbench-20261204-010000-abc1234-net"
+    res = rt.exec("dep1", ["sh", "-c", "echo reset ok"])
+    assert res.exit_code == 0 and "reset ok" in res.stdout
+    assert rt.remove_own_networks() == [net_name]
+    assert any(c[1:3] == ["network", "rm"] and c[3] == net_name for c in calls)
 
 
 def test_run_foreground_timeout_cleans_up_container(monkeypatch: pytest.MonkeyPatch) -> None:

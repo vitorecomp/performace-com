@@ -6,6 +6,7 @@ from pathlib import Path
 import urllib.request
 
 from helpers.agent.host import (
+    GCP_BACKGROUND_UNITS,
     GCP_NOFILE_LIMIT,
     GCP_SYSCTLS,
     collect_host_facts,
@@ -16,17 +17,21 @@ from helpers.agent.host import (
 
 def test_prepare_host_and_drop_cache_noop_on_local(tmp_path: Path) -> None:
     called: list[tuple[str, str]] = []
+    stopped: list[str] = []
     limits_file = tmp_path / "limits.conf"
     drop_file = tmp_path / "drop_caches"
 
     tuning = prepare_host(
         "local",
         sysctl_apply=lambda k, v: called.append((k, v)),
+        service_stop=lambda u: stopped.append(u) or "stopped",
         limits_path=limits_file,
         apply_rlimit=False,
     )
     assert tuning["applied"] is False
     assert called == []
+    assert stopped == []
+    assert tuning["stopped_services"] == {}
     assert not limits_file.exists()
 
     synced = False
@@ -42,18 +47,29 @@ def test_prepare_host_and_drop_cache_noop_on_local(tmp_path: Path) -> None:
 
 def test_prepare_host_and_drop_cache_on_gcp(tmp_path: Path) -> None:
     applied: list[tuple[str, str]] = []
+    stopped_units: list[str] = []
     limits_file = tmp_path / "99-perfbench.conf"
     drop_file = tmp_path / "drop_caches"
+
+    def fake_stop(unit: str) -> str:
+        stopped_units.append(unit)
+        if unit == "apt-daily.service":
+            raise RuntimeError("unit not loaded")
+        return "stopped"
 
     tuning = prepare_host(
         "gcp",
         sysctl_apply=lambda k, v: applied.append((k, v)),
+        service_stop=fake_stop,
         limits_path=limits_file,
         apply_rlimit=False,
     )
     assert tuning["applied"] is True
     assert dict(applied) == GCP_SYSCTLS
     assert tuning["sysctl"] == GCP_SYSCTLS
+    assert tuple(stopped_units) == GCP_BACKGROUND_UNITS
+    assert tuning["stopped_services"]["unattended-upgrades.service"] == "stopped"
+    assert "ignored" in tuning["stopped_services"]["apt-daily.service"]
     assert tuning["limits"]["nofile"] == GCP_NOFILE_LIMIT
     assert f"* hard nofile {GCP_NOFILE_LIMIT}" in limits_file.read_text(encoding="utf-8")
 

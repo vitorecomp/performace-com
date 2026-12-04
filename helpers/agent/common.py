@@ -1,4 +1,4 @@
-"""Shared agent lifecycle helpers: logging, heartbeats, epoch checks, service wiring."""
+"""Shared agent lifecycle helpers: logging, background heartbeats, epoch checks, service wiring."""
 
 from __future__ import annotations
 
@@ -7,12 +7,20 @@ from datetime import datetime, timezone
 import json
 import logging
 from pathlib import Path
+import threading
 import time
 from typing import Any, Callable
 
+from helpers.agent.host import collect_host_facts, drop_page_cache, prepare_host
+from helpers.agent.native import (
+    alloc_free_port,
+    build_native,
+    inspect_native,
+    start_native_unit,
+    stop_native_unit,
+)
 from helpers.common.bus import Bus
 from helpers.common.errors import BenchError
-from helpers.agent.host import collect_host_facts, drop_page_cache, prepare_host
 
 
 class AgentFatalError(BenchError):
@@ -82,7 +90,7 @@ class AgentLog:
 
 
 class HeartbeatWriter:
-    """Rate-limited `heartbeat/<role>.json` writer (every 10 s by default)."""
+    """Thread-safe `heartbeat/<role>.json` writer with optional background beat thread."""
 
     def __init__(
         self,
@@ -102,6 +110,69 @@ class HeartbeatWriter:
         self._log = logger
         self._last_sent: float | None = None
         self.key = f"heartbeat/{role}.json"
+        self._state_lock = threading.Lock()
+        self._write_lock = threading.Lock()
+        self._phase = "init"
+        self._unit_id: str | None = None
+        self._detail: str | None = None
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        """Start the background heartbeat thread (no-op if already running)."""
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._run_loop,
+            name=f"perfbench-hb-{self.role}",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self, timeout_s: float = 2.0) -> None:
+        """Stop the background heartbeat thread cleanly."""
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=timeout_s)
+            self._thread = None
+
+    def _run_loop(self) -> None:
+        while not self._stop_event.wait(timeout=max(0.01, self.interval_s)):
+            self._write_snapshot()
+
+    def _write_snapshot(self) -> bool:
+        with self._state_lock:
+            payload = {
+                "ts": utc_now_iso(),
+                "epoch": self.epoch,
+                "phase": self._phase,
+                "unit_id": self._unit_id,
+                "detail": self._detail,
+            }
+        with self._write_lock:
+            try:
+                self.bus.put_json(self.key, payload)
+                with self._state_lock:
+                    self._last_sent = self._monotonic()
+                return True
+            except Exception as exc:
+                if self._log is not None:
+                    self._log.warning("Heartbeat write failed: %s", exc)
+                return False
+
+    def set_state(
+        self,
+        phase: str,
+        *,
+        unit_id: str | None = None,
+        detail: str | None = None,
+    ) -> None:
+        """Update current phase/unit/detail read by the background heartbeat thread."""
+        with self._state_lock:
+            self._phase = phase
+            self._unit_id = unit_id
+            self._detail = detail
 
     def maybe_beat(
         self,
@@ -111,24 +182,14 @@ class HeartbeatWriter:
         detail: str | None = None,
         force: bool = False,
     ) -> bool:
-        now = self._monotonic()
-        if not force and self._last_sent is not None and (now - self._last_sent) < self.interval_s:
+        with self._state_lock:
+            self._phase = phase
+            self._unit_id = unit_id
+            self._detail = detail
+            due = force or self._last_sent is None or (self._monotonic() - self._last_sent) >= self.interval_s
+        if not due:
             return False
-        payload = {
-            "ts": utc_now_iso(),
-            "epoch": self.epoch,
-            "phase": phase,
-            "unit_id": unit_id,
-            "detail": detail,
-        }
-        try:
-            self.bus.put_json(self.key, payload)
-            self._last_sent = now
-            return True
-        except Exception as exc:
-            if self._log is not None:
-                self._log.warning("Heartbeat write failed: %s", exc)
-            return False
+        return self._write_snapshot()
 
 
 def write_failed_status(
@@ -182,6 +243,7 @@ def sleep_with_heartbeat(
     """Sleep `duration_s` while emitting periodic heartbeats."""
     if duration_s <= 0:
         return
+    hb.set_state(phase, unit_id=unit_id, detail=detail)
     deadline = monotonic_fn() + duration_s
     while True:
         remaining = deadline - monotonic_fn()
@@ -208,6 +270,11 @@ class AgentServices:
     prepare_host: Callable[..., dict[str, Any]] = prepare_host
     drop_page_cache: Callable[..., bool] = drop_page_cache
     collect_host_facts: Callable[..., dict[str, Any]] = collect_host_facts
+    build_native: Callable[..., Any] = build_native
+    start_native_unit: Callable[..., Any] = start_native_unit
+    inspect_native: Callable[..., Any] = inspect_native
+    stop_native_unit: Callable[..., Any] = stop_native_unit
+    alloc_free_port: Callable[[], int] = alloc_free_port
 
 
 def default_services() -> AgentServices:

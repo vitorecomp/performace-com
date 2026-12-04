@@ -8,10 +8,11 @@ import shutil
 import sys
 import tempfile
 
-from helpers.common.bus import open_bus
-from helpers.common.errors import BenchError
+from helpers.agent.dependency import run_dependency
 from helpers.agent.loadgen import run_loadgen
 from helpers.agent.sut import run_sut
+from helpers.common.bus import open_bus
+from helpers.common.errors import BenchError
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -27,10 +28,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    if args.role == "dependency":
-        print("error: dependency agent is scheduled for second wave (contract 7.4).", file=sys.stderr)
-        return 2
-
     owns_work_dir = args.work_dir is None
     work_dir = Path(args.work_dir) if args.work_dir else Path(tempfile.mkdtemp(prefix=f"perfbench-{args.role}-"))
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -46,6 +43,8 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.role == "sut":
             return run_sut(bus, job=job, epoch_doc=epoch_doc, work_dir=work_dir, bundle_root=bundle_root)
+        if args.role == "dependency":
+            return run_dependency(bus, job=job, epoch_doc=epoch_doc, work_dir=work_dir)
         return run_loadgen(bus, job=job, epoch_doc=epoch_doc, work_dir=work_dir)
     except BenchError as exc:
         for line in exc.format_lines():
