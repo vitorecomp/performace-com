@@ -9,20 +9,23 @@ MUST, SHOULD and MAY have their usual meaning.
 
 ## 0. Implementation status
 
-Kept by hand. A row moves to the right only when someone has actually run it.
+Kept by hand. A row moves to the right only when someone has actually run it (or `partial`, naming the `run_id` and exact scope).
 
 | Area | Written | Exercised locally | Exercised in CI | Exercised on GCP |
 |---|---|---|---|---|
 | Manifest, validation, job resolution | yes | yes | no | n/a |
-| Agents and bus (file backend) | yes | yes | no | n/a |
-| Bus (GCS backend) | yes | n/a | n/a | no |
-| `ramp-http` load driver | yes | yes | no | no |
+| Agents and bus (file backend) | yes | yes | no | partial (`20261204-053047-06c7d62`: `sut` and `loadgen` agents; file bus `n/a`) |
+| Bus (GCS backend) | yes | n/a | n/a | yes (`20261204-053047-06c7d62`) |
+| `ramp-http` load driver | yes | yes | no | yes (`20261204-053047-06c7d62`) |
 | `k6` and `custom` drivers | yes | yes | no | no |
-| Telemetry and normalization | yes | yes | no | no |
-| Reports, READMEs, site | yes | yes | no | n/a |
-| Terraform, placement, cleanup | yes | n/a | no | no |
+| Telemetry and normalization | yes | yes | no | yes (`20261204-053047-06c7d62`) |
+| Reports, READMEs, site | yes | yes | no | partial (`20261204-053047-06c7d62`: collection, registration, reports/READMEs; Pages not exercised) |
+| Terraform, placement, cleanup | yes | n/a | no | partial (`20261204-053047-06c7d62`: create, bootstrap, destroy, cleanup audit; failover, preemption, budget stop not exercised) |
 | `vm-tier` topology and dependency host | yes | yes | no | no |
 | `native` execution | yes | yes | no | no |
+
+- **Exercised on GCP (`20261204-053047-06c7d62`)**: Terraform create and destroy, `bootstrap.sh`, GCS bus, `sut` and `loadgen` agents, `ramp-http`, telemetry (`node_exporter`, `cgroup_exporter`, Prometheus, collection, normalization), registration, and cleanup audit.
+- **Not yet exercised**: zone failover, preemption recovery, budget stop, `k6`, `custom`, `vm-tier`, `native`, CI, and Pages.
 
 ## 1. Vocabulary
 
@@ -439,7 +442,10 @@ Definitions, binding for every driver:
   whole response. Only successful (`ok`) responses enter the histogram; timed-out,
   connect, and HTTP 4xx/5xx error responses are excluded. When an interval or
   stage has 0 histogram samples, all `latency_ms` fields are `null`;
-  `response_sample` is `null` if zero HTTP responses were received.
+  `response_sample` is `null` if zero HTTP responses were received; when
+  present, `response_sample.headers_bytes` counts the wire length of header
+  lines only (`Name: value\r\n`), excluding the HTTP status line and the
+  terminating blank line (`\r\n`), matching conformance.
 - Closed-loop drivers include `"load_model": "closed-loop"` in `summary.json`
   and report `"think_time_ms_actual"` per stage when `think_time_ms > 0`.
 
@@ -477,7 +483,7 @@ server slows down. Results MUST say so and MUST NOT present it as an open-loop
 ### 9.1 On the SUT host
 
 - **node exporter** (pinned image), collectors `cpu`, `meminfo`, `netdev`,
-  `loadavg`, `stat`, `netstat`, `sockstat`, `filefd` only.
+  `loadavg`, `stat`, `netstat`, `sockstat`, `filefd`, `time` only.
 - **cgroup exporter**: `python3 -m helpers.telemetry.cgroup_exporter --port <p>
   --pointer <file>`. The SUT agent writes `{"candidate", "cgroup"}` to the
   pointer file at `start` and removes it at `stop`. The exporter does no work
@@ -485,7 +491,8 @@ server slows down. Results MUST say so and MUST NOT present it as an open-loop
   `perfbench_sut_up`, `perfbench_sut_cpu_usage_seconds_total{mode=total|user|system}`,
   `perfbench_sut_memory_bytes{kind=current|anon|file|inactive_file|working_set|peak}`
   (`working_set` = `current` - `inactive_file`), `perfbench_sut_pids`,
-  `perfbench_sut_cpu_throttled_seconds_total`, `perfbench_sut_cpu_throttled_periods_total`.
+  `perfbench_sut_cpu_throttled_seconds_total`, `perfbench_sut_cpu_throttled_periods_total`,
+  `perfbench_sut_read_time_seconds` (Unix timestamp when the cgroup files were read on an active scrape).
 
 ### 9.2 On the loadgen host
 
@@ -496,6 +503,9 @@ Prometheus (pinned image), scrape interval 2 s, jobs `sut_node`, `sut_cgroup`,
 
 `helpers.telemetry.collect.collect_host_samples(prom_url, start_ts, end_ts) -> dict`.
 Raw samples with their own timestamps; counters stay counters. No PromQL `rate()`.
+Counter dicts (`cpu_seconds`, `container_cpu_seconds`, `container_throttled_seconds`,
+`net_bytes`, `tcp_retrans_segs`) also record `"read_ts": []` alongside `"ts": []`
+when `node_time_seconds` or `perfbench_sut_read_time_seconds` is collected.
 
 ```jsonc
 {"schema_version": 1, "start_ts": 0.0, "end_ts": 0.0, "scrape_interval_s": 2,
@@ -515,8 +525,9 @@ Raw samples with their own timestamps; counters stay counters. No PromQL `rate()
 `helpers.telemetry.export.build_unit(unit_meta, driver_summary, intervals, host_raw, scenario, *, sut_vcpus, strict) -> dict`
 
 Host counters are turned into rates per driver bucket by interpolating each
-counter at the bucket edges. With `strict` (gcp) missing host samples are an
-error; without it (local) the affected values are `null`.
+counter against its `read_ts` clock (falling back to Prometheus scrape `ts` when
+`read_ts` is absent) at the bucket edges. With `strict` (gcp) missing host
+samples are an error; without it (local) the affected values are `null`.
 
 ```jsonc
 {"unit_id": "...", "trial": 1, "scenario": "...", "candidate": "...",
@@ -542,8 +553,11 @@ All arrays in `series` have the length of `t`. Values are numbers or `null`.
 Units: CPU is a percentage of the whole machine (0 to 100, all vCPUs busy = 100).
 `sut_cpu_pct.total` is host CPU that is not idle and not iowait; it includes
 kernel network work that a container's own cgroup does not show, which is why
-it, and not the container figure, is the headline CPU number. Memory is the
-working set in MB (1 MB = 1,000,000 bytes); `rss` is anonymous memory.
+it, and not the container figure, is the headline CPU number. When `read_ts` is
+absent or the bucket's all-modes host CPU rate differs from the host vCPU count
+by more than 3% (and no counter reset occurred in that bucket), host CPU
+percentages fall back to self-normalizing over all modes (`busy / all_modes`).
+Memory is the working set in MB (1 MB = 1,000,000 bytes); `rss` is anonymous memory.
 
 KPIs of a unit:
 
@@ -572,8 +586,12 @@ not saturated gets the warning `not_saturated`: the ramp ended before the SUT
 reached its limit, so its throughput KPIs are lower bounds and MUST NOT be used
 to rank candidates.
 
-Other warnings: `loadgen_cpu_high`, `errors_above_slo`, `cpu_throttled`,
-`telemetry_incomplete`, `sut_restarted`, `oom_killed`.
+Other warnings: `loadgen_cpu_high`, `errors_above_slo`, `cpu_throttled` (raised
+when `throttled_s >= 0.01 * unit_measured_s`, i.e. at least 1% of the unit's
+measured stage time; `throttled_s` is always recorded),
+`cpu_accounting_inconsistent` (a measured stage's mean all-modes host CPU rate
+differed from `sut_vcpus` by more than 3%), `telemetry_incomplete`,
+`sut_restarted`, `oom_killed`.
 
 ### 10.1 Run level
 

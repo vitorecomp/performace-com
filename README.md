@@ -6,7 +6,7 @@
 
 A platform for reproducible backend and systems benchmarks on Google Cloud, inspired by stepped-ramp server comparisons (such as Anton Putra's *Zig vs Rust* HTTP benchmark). One command provisions isolated GCP machines with Terraform, runs a stepped client ramp with synchronized host and container telemetry, destroys every cloud resource on exit, records immutable results in Git, and updates a zero-Node GitHub Pages site.
 
-> **Current status:** No benchmark has run on Google Cloud yet, and no published benchmark results exist. See [Verification status](#verification-status) below and [`specs/PLATFORM.md`](specs/PLATFORM.md) for what has and has not been exercised.
+> **Current status:** First GCP run registered: [`20261204-053047-06c7d62`](benchmarks/rust-vs-zig-http/results/20261204-053047-06c7d62/report.md) (`rust-vs-zig-http`, 1 trial, Spot `us-central1-a`). Zone failover, preemption recovery, budget stop, `k6`/`custom`, `vm-tier`, `native`, CI, and GitHub Pages have not been exercised in production yet—see [Verification status](#verification-status) below and [`specs/PLATFORM.md`](specs/PLATFORM.md).
 
 ---
 
@@ -187,20 +187,23 @@ Follow [`specs/INSTRUCTIONS.md`](specs/INSTRUCTIONS.md) and [`AGENTS.md`](AGENTS
 
 ## Verification status
 
-Mirrors Section 0 of [`specs/PLATFORM.md`](specs/PLATFORM.md). A column moves to `yes` only when that area has actually been executed in that environment. Today, **nothing has been exercised on GCP** and no published benchmark results exist.
+Mirrors Section 0 of [`specs/PLATFORM.md`](specs/PLATFORM.md). A column moves to `yes` (or `partial`, naming the `run_id` and exact scope) only when that area has actually been executed in that environment.
 
 | Area | Written | Exercised locally | Exercised in CI | Exercised on GCP |
 |---|---|---|---|---|
 | Manifest, validation, job resolution | yes | yes | no | n/a |
-| Agents and bus (file backend) | yes | yes | no | n/a |
-| Bus (GCS backend) | yes | n/a | n/a | no |
-| `ramp-http` load driver | yes | yes | no | no |
+| Agents and bus (file backend) | yes | yes | no | partial (`20261204-053047-06c7d62`: `sut` and `loadgen` agents; file bus `n/a`) |
+| Bus (GCS backend) | yes | n/a | n/a | yes (`20261204-053047-06c7d62`) |
+| `ramp-http` load driver | yes | yes | no | yes (`20261204-053047-06c7d62`) |
 | `k6` and `custom` drivers | yes | yes | no | no |
-| Telemetry and normalization | yes | yes | no | no |
-| Reports, READMEs, site | yes | yes | no | n/a |
-| Terraform, placement, cleanup | yes | n/a | no | no |
+| Telemetry and normalization | yes | yes | no | yes (`20261204-053047-06c7d62`) |
+| Reports, READMEs, site | yes | yes | no | partial (`20261204-053047-06c7d62`: collection, registration, reports/READMEs; Pages not exercised) |
+| Terraform, placement, cleanup | yes | n/a | no | partial (`20261204-053047-06c7d62`: create, bootstrap, destroy, cleanup audit; failover, preemption, budget stop not exercised) |
 | `vm-tier` topology and dependency host | yes | yes | no | no |
 | `native` execution | yes | yes | no | no |
+
+- **Exercised on GCP (`20261204-053047-06c7d62`)**: Terraform create and destroy, `bootstrap.sh`, GCS bus, `sut` and `loadgen` agents, `ramp-http`, telemetry (`node_exporter`, `cgroup_exporter`, Prometheus, collection, normalization), registration, and cleanup audit.
+- **Not yet exercised**: zone failover, preemption recovery, budget stop, `k6`, `custom`, `vm-tier`, `native`, CI, and Pages.
 
 ---
 
