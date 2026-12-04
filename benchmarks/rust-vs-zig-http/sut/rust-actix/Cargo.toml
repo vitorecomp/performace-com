@@ -1,0 +1,15 @@
+[package]
+name = "rust-actix-sut"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+actix-web = "4.20.0"
+serde = { version = "1.0.229", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

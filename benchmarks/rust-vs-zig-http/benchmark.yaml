@@ -1,0 +1,118 @@
+schema_version: 1
+slug: rust-vs-zig-http
+title: "Rust (Actix Web) vs Zig (zzz): HTTP server"
+summary: "Stepped client ramp comparing Actix Web (Rust) and zzz (Zig) on plaintext and per-request JSON HTTP/1.1 workloads."
+question: "How do Rust (Actix Web) and Zig (zzz) compare on sustained HTTP/1.1 throughput within a 100 ms p99 latency SLO, tail latency, CPU, and memory under a stepped closed-loop client ramp on a 4-vCPU GCP SUT?"
+tags: [http, rust, zig]
+inspired_by: "https://youtu.be/F8p4L3MFuEs"
+
+topology:
+  kind: vm-pair
+  arch: amd64
+  hosts:
+    sut:
+      machine_type: c4-standard-4
+    loadgen:
+      machine_type: c4-standard-16
+
+sut:
+  execution: container
+  port: 8080
+  resources:
+    cpus: 4
+    memory_mb: 8192
+  readiness:
+    path: /hello
+    status: 200
+    timeout_s: 60
+  env: {}
+
+candidates:
+  - name: rust-actix
+    display_name: "Rust · Actix Web"
+    language: Rust
+    language_version: "1.100.1"
+    framework: actix-web
+    framework_version: "4.20.0"
+    color: "#D9822B"
+    source: sut/rust-actix
+    env:
+      WORKERS: "4"
+    tuning:
+      workers: "4"
+      backlog: "8192"
+      max_connections: "16384 per worker"
+      keep_alive: "os"
+      io_backend: "epoll (tokio/mio)"
+      build: "release, opt-level=3, lto=fat, codegen-units=1, panic=abort, strip=symbols"
+
+  - name: zig-zzz
+    display_name: "Zig · zzz"
+    language: Zig
+    language_version: "0.17.1"
+    framework: zzz
+    framework_version: "0.3.3"
+    color: "#3B82F6"
+    source: sut/zig-zzz
+    env:
+      WORKERS: "4"
+    tuning:
+      workers: "4"
+      backlog: "8192 (per-worker SO_REUSEPORT)"
+      max_connection_count: "4096 per worker (16384 total, static pool)"
+      max_keepalive_count: "unlimited"
+      socket_buffer_size: "2KiB"
+      stack_size: "64KiB"
+      io_backend: "epoll (tardy)"
+      allocator: "std.heap.smp_allocator"
+      build: "ReleaseFast, strip=true"
+
+dependencies: []
+
+conformance:
+  - name: hello
+    request:
+      method: GET
+      path: /hello
+    expect:
+      status: 200
+      body: "Hello, world!"
+      headers:
+        content-type: "text/plain"
+
+  - name: json
+    request:
+      method: GET
+      path: /json
+    expect:
+      status: 200
+      body: '{"message":"Hello, world!","status":"ok","code":200}'
+      headers:
+        content-type: "application/json"
+
+parity:
+  - id: build
+    aspect: "Build optimisation"
+    values:
+      rust-actix: "cargo build --release --locked (opt-level=3, lto=fat, codegen-units=1, panic=abort, strip=symbols)"
+      zig-zzz: "zig build -Doptimize=ReleaseFast (strip=true)"
+  - id: concurrency
+    aspect: "Worker threads"
+    same: "4, one per vCPU (read from WORKERS env var)"
+  - id: resources
+    aspect: "CPU and memory limit"
+    same: "4 CPUs, 8192 MB, RLIMIT_NOFILE 1048576"
+  - id: workload
+    aspect: "Requests and responses"
+    same: "identical HTTP/1.1 keep-alive requests; byte-identical 13-byte /hello and 52-byte per-request serialized /json bodies; no request logging"
+  - id: tuning
+    aspect: "Non-default settings"
+    values:
+      rust-actix: "backlog=8192 (default 1024), max_connections=16384/worker (default 25000), keep_alive=KeepAlive::Os (default 5s)"
+      zig-zzz: "Tardy(.epoll) (default .auto/io_uring blocked by container seccomp), per-worker SO_REUSEPORT sockets with backlog=8192 (default 4096), pooling=.static with size_tasks_initial=4160 and max_connection_count=4096/worker (16384 total), socket_buffer_size=2KiB (default 1MiB), stack_size=64KiB (default 1MiB), log_level=.err, std.heap.smp_allocator"
+  - id: io_backend
+    aspect: "Linux I/O multiplexing"
+    same: "epoll (Actix Web via Tokio/mio; zzz via Tardy(.epoll))"
+  - id: base_image
+    aspect: "Runtime container image"
+    same: "gcr.io/distroless/cc-debian12:nonroot (non-root user nonroot)"
