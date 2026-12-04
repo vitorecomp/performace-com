@@ -83,6 +83,7 @@ def test_cgroup_exporter_render_lifecycle(tmp_path: Path) -> None:
     assert 'perfbench_sut_memory_bytes{candidate="rust-actix",kind="working_set"} 38000000' in text
     assert 'perfbench_sut_memory_bytes{candidate="rust-actix",kind="peak"} 60000000' in text
     assert 'perfbench_sut_pids{candidate="rust-actix"} 16' in text
+    assert 'perfbench_sut_read_time_seconds{candidate="rust-actix"} ' in text
 
     # Pointer removed at stop -> up == 0 again
     pointer.unlink()

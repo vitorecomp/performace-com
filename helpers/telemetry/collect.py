@@ -74,6 +74,7 @@ def _collect_cpu_seconds(
     end_ts: float,
     *,
     timeout_s: float,
+    read_ts_map: dict[float, float] | None = None,
 ) -> tuple[int, dict[str, list[float]]]:
     expr = f'node_cpu_seconds_total{{job="{job}"}}[{window_s}s]'
     result = _query_range_vector(prom_url, expr, end_ts, timeout_s=timeout_s)
@@ -93,6 +94,8 @@ def _collect_cpu_seconds(
 
     sorted_ts = sorted(by_ts)
     cpu_seconds: dict[str, list[float]] = {"ts": sorted_ts}
+    if read_ts_map:
+        cpu_seconds["read_ts"] = [read_ts_map.get(ts, ts) for ts in sorted_ts]
     for mode in CPU_MODES:
         cpu_seconds[mode] = [by_ts[ts].get(mode, 0.0) for ts in sorted_ts]
     return len(cpus), cpu_seconds
@@ -245,15 +248,54 @@ def _collect_cgroup_metrics(
             throt_by_ts[ts] = val
     throt_ts = sorted(throt_by_ts)
 
+    cg_read_ts_map: dict[float, float] = {}
+    cg_rt_res = _query_range_vector(
+        prom_url,
+        f'perfbench_sut_read_time_seconds{{job="sut_cgroup"}}[{window_s}s]',
+        end_ts,
+        timeout_s=timeout_s,
+    )
+    for item in cg_rt_res:
+        for ts, val in _filter_cgroup_item(item, active_cand, active_ts, start_ts, end_ts):
+            cg_read_ts_map[ts] = val
+
+    if cg_read_ts_map:
+        container_cpu_seconds["read_ts"] = [cg_read_ts_map.get(ts, ts) for ts in cpu_ts]
+    container_throttled: dict[str, list[float]] = {
+        "ts": throt_ts,
+        "value": [throt_by_ts[ts] for ts in throt_ts],
+    }
+    if cg_read_ts_map:
+        container_throttled["read_ts"] = [cg_read_ts_map.get(ts, ts) for ts in throt_ts]
+
     return {
         "container_cpu_seconds": container_cpu_seconds,
         "container_memory_bytes": container_memory_bytes,
         "container_pids": {"ts": pids_ts, "value": [pids_by_ts[ts] for ts in pids_ts]},
-        "container_throttled_seconds": {
-            "ts": throt_ts,
-            "value": [throt_by_ts[ts] for ts in throt_ts],
-        },
+        "container_throttled_seconds": container_throttled,
     }
+
+
+def _collect_node_read_times(
+    prom_url: str,
+    job: str,
+    window_s: int,
+    start_ts: float,
+    end_ts: float,
+    *,
+    timeout_s: float,
+) -> dict[float, float]:
+    result = _query_range_vector(
+        prom_url,
+        f'node_time_seconds{{job="{job}"}}[{window_s}s]',
+        end_ts,
+        timeout_s=timeout_s,
+    )
+    by_ts: dict[float, float] = {}
+    for item in result:
+        for ts, val in _iter_samples(item, start_ts, end_ts):
+            by_ts[ts] = val
+    return by_ts
 
 
 def collect_host_samples(
@@ -270,11 +312,30 @@ def collect_host_samples(
 
     window_s = max(1, math.ceil(end_ts - start_ts) + 2)
 
-    sut_vcpus, sut_cpu = _collect_cpu_seconds(
+    sut_read_ts = _collect_node_read_times(
         prom_url, "sut_node", window_s, start_ts, end_ts, timeout_s=timeout_s
     )
-    loadgen_vcpus, loadgen_cpu = _collect_cpu_seconds(
+    lg_read_ts = _collect_node_read_times(
         prom_url, "loadgen_node", window_s, start_ts, end_ts, timeout_s=timeout_s
+    )
+
+    sut_vcpus, sut_cpu = _collect_cpu_seconds(
+        prom_url,
+        "sut_node",
+        window_s,
+        start_ts,
+        end_ts,
+        timeout_s=timeout_s,
+        read_ts_map=sut_read_ts,
+    )
+    loadgen_vcpus, loadgen_cpu = _collect_cpu_seconds(
+        prom_url,
+        "loadgen_node",
+        window_s,
+        start_ts,
+        end_ts,
+        timeout_s=timeout_s,
+        read_ts_map=lg_read_ts,
     )
 
     rx_by_ts = _collect_sum_by_ts(
@@ -306,6 +367,21 @@ def collect_host_samples(
         prom_url, window_s, start_ts, end_ts, timeout_s=timeout_s
     )
 
+    net_bytes: dict[str, list[float]] = {
+        "ts": net_ts,
+        "rx": [rx_by_ts[ts] for ts in net_ts],
+        "tx": [tx_by_ts[ts] for ts in net_ts],
+    }
+    if sut_read_ts:
+        net_bytes["read_ts"] = [sut_read_ts.get(ts, ts) for ts in net_ts]
+
+    retrans_dict: dict[str, list[float]] = {
+        "ts": retrans_ts,
+        "value": [retrans_by_ts[ts] for ts in retrans_ts],
+    }
+    if sut_read_ts:
+        retrans_dict["read_ts"] = [sut_read_ts.get(ts, ts) for ts in retrans_ts]
+
     return {
         "schema_version": 1,
         "start_ts": float(start_ts),
@@ -315,15 +391,8 @@ def collect_host_samples(
             "vcpus": sut_vcpus,
             "cpu_seconds": sut_cpu,
             **cgroup_metrics,
-            "net_bytes": {
-                "ts": net_ts,
-                "rx": [rx_by_ts[ts] for ts in net_ts],
-                "tx": [tx_by_ts[ts] for ts in net_ts],
-            },
-            "tcp_retrans_segs": {
-                "ts": retrans_ts,
-                "value": [retrans_by_ts[ts] for ts in retrans_ts],
-            },
+            "net_bytes": net_bytes,
+            "tcp_retrans_segs": retrans_dict,
         },
         "loadgen": {
             "vcpus": loadgen_vcpus,
