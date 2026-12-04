@@ -16,8 +16,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-import markdown as md_lib
+try:
+    import markdown as md_lib
+except ImportError:
+    md_lib = None
 
+from helpers.reporting._md_fallback import render_markdown_fallback
 from helpers.reporting.charts_svg import DEFAULT_PALETTE
 from helpers.reporting.derive import _is_registered_run, build_index
 from helpers.reporting.markdown import _collect_all_warnings
@@ -158,8 +162,22 @@ class _HtmlSanitizer(HTMLParser):
         return "".join(self._parts)
 
 
-def render_markdown_safe(md_text: str) -> str:
-    """Render Markdown via the `markdown` package and sanitize the resulting HTML."""
+def render_markdown_safe(
+    md_text: str,
+    *,
+    fallback_notified: list[bool] | None = None,
+) -> str:
+    """Render Markdown via `markdown` (or stdlib fallback) and sanitize the HTML."""
+    if md_lib is None:
+        if fallback_notified is None or not fallback_notified[0]:
+            print(
+                "note: Python 'markdown' package is not installed; using built-in Markdown renderer.",
+                file=sys.stderr,
+            )
+            if fallback_notified is not None:
+                fallback_notified[0] = True
+        return render_markdown_fallback(md_text, safe_href)
+
     raw_html = md_lib.markdown(
         md_text,
         extensions=["tables", "fenced_code", "sane_lists"],
@@ -612,13 +630,18 @@ def build_site(root: Path | str, out: Path | str) -> Path:
     if logo_src.is_file():
         shutil.copy2(logo_src, assets_dst / "logo.png")
 
+    fallback_notified = [False]
+
     # Write catalog page
     (out_dir / "index.html").write_text(_render_catalog_page(clean_index), encoding="utf-8")
 
     # Write methodology page
     meth_path = repo_root / "specs" / "METHODOLOGY.md"
     if meth_path.is_file():
-        meth_html = render_markdown_safe(meth_path.read_text(encoding="utf-8"))
+        meth_html = render_markdown_safe(
+            meth_path.read_text(encoding="utf-8"),
+            fallback_notified=fallback_notified,
+        )
     else:
         meth_html = "<p class=\"muted\"><code>specs/METHODOLOGY.md</code> is not available yet.</p>"
     meth_doc = _render_shell(
@@ -635,7 +658,11 @@ def build_site(root: Path | str, out: Path | str) -> Path:
         slug = safe_slug(str(bm["slug"]))
         spec_path = repo_root / "specs" / f"{slug}.md"
         if spec_path.is_file():
-            spec_html = render_markdown_safe(spec_path.read_text(encoding="utf-8"))
+            spec_html = render_markdown_safe(
+                spec_path.read_text(encoding="utf-8"),
+                fallback_notified=fallback_notified,
+            )
+            spec_html = re.sub(r"^\s*<h1>.*?</h1>\s*", "", spec_html, count=1, flags=re.DOTALL)
         else:
             spec_html = "<p class=\"muted\">No specification document found.</p>"
 

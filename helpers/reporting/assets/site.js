@@ -284,6 +284,13 @@
       wrap.innerHTML = (state.summary.scenarios || [])
         .map(function (scen) {
           var v = scen.verdict || {};
+          var noteText = String(v.note || "").trim();
+          var noteLower = noteText.toLowerCase();
+          var hasTrialPhrase =
+            noteLower.indexOf("1 trial") !== -1 ||
+            noteLower.indexOf("single trial") !== -1 ||
+            noteLower.indexOf("run-to-run variation") !== -1 ||
+            noteLower.indexOf(trials + " trials") !== -1;
           var badgeHtml = "";
           var sentence = "";
           if (v.conclusive && v.leader) {
@@ -293,12 +300,14 @@
               esc(leaderLabel) +
               " faster by " +
               esc(fmtNum(v.margin_pct, 1)) +
-              "% on max RPS within SLO. " +
-              esc(v.note || "");
+              "% on max RPS within SLO." +
+              (noteText ? " " + esc(noteText) : "");
           } else {
             badgeHtml = '<span class="badge badge-warn">Inconclusive</span>';
-            sentence = esc(v.note || "Criteria for a conclusive verdict were not met.");
+            var cleanedNote = noteText.replace(/^inconclusive[:\s—-]+/i, "").trim();
+            sentence = esc(cleanedNote || "Criteria for a conclusive verdict were not met.");
           }
+          var fullSentence = hasTrialPhrase ? sentence : sentence + " · " + esc(trialNote);
           var kpiItems = (scen.results || [])
             .map(function (res) {
               var m = meta[res.candidate] || { display_name: res.candidate, color: "#0d7674" };
@@ -353,9 +362,7 @@
             "</div>" +
             "</div>" +
             '<p class="muted m-0">' +
-            sentence +
-            " · " +
-            esc(trialNote) +
+            fullSentence +
             "</p>" +
             '<div class="kpi-strip">' +
             kpiItems +

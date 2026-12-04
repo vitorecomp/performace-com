@@ -86,10 +86,21 @@ def format_verdict_text(
     margin = verdict.get("margin_pct")
     note = str(verdict.get("note") or "").strip()
 
+    note_lower = note.lower()
+    has_trial_phrase = (
+        "1 trial" in note_lower
+        or "single trial" in note_lower
+        or "run-to-run variation" in note_lower
+        or f"{trials} trials" in note_lower
+    )
     trial_suffix = (
-        " Single trial (1 trial): measures no run-to-run variation."
-        if trials == 1
-        else f" Median across {trials} trials."
+        ""
+        if has_trial_phrase
+        else (
+            " Single trial (1 trial): measures no run-to-run variation."
+            if trials == 1
+            else f" Median across {trials} trials."
+        )
     )
     if conclusive and isinstance(leader, str) and leader:
         leader_label = display_names.get(leader, leader)
@@ -99,7 +110,13 @@ def format_verdict_text(
             f"**Conclusive:** **{leader_label}** was faster by **{margin_str}** on "
             f"`max_rps_within_slo`{detail}.{trial_suffix}"
         )
-    reason = note or "Criteria for a conclusive verdict were not met."
+
+    cleaned_note = note
+    if cleaned_note.lower().startswith("inconclusive:"):
+        cleaned_note = cleaned_note[len("inconclusive:") :].strip()
+    elif cleaned_note.lower().startswith("inconclusive —") or cleaned_note.lower().startswith("inconclusive -"):
+        cleaned_note = cleaned_note[len("inconclusive") + 2 :].strip()
+    reason = cleaned_note or "Criteria for a conclusive verdict were not met."
     return f"**Inconclusive:** {reason}{trial_suffix}"
 
 
@@ -378,6 +395,14 @@ def render_run_report(summary: Mapping[str, Any]) -> str:
     display_names = _cand_display_map(summary)
 
     lines: list[str] = [f"# {title} — Run `{run_id}`", ""]
+    if env.get("provider") == "local" or summary.get("profile") == "smoke":
+        lines.extend(
+            [
+                "> **Local smoke run:** Executed locally to verify the pipeline; "
+                "these numbers say nothing about the candidates and are never published.",
+                "",
+            ]
+        )
     if question:
         lines.extend([f"> {question}", ""])
 

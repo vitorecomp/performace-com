@@ -120,3 +120,75 @@ def test_build_site_does_not_write_into_root_without_index(tmp_path: Path) -> No
     assert not (repo / "results" / "index.json").exists()
     assert (out / "b" / "synthetic-http-bench" / "index.html").is_file()
     assert (out / "b" / "synthetic-db-queue" / "index.html").is_file()
+
+
+def test_benchmark_page_drops_duplicate_spec_h1() -> None:
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as td:
+        out = Path(td) / "_site"
+        build_site(SITE_ROOT, out)
+        bench_html = (out / "b" / "synthetic-http-bench" / "index.html").read_text(encoding="utf-8")
+        assert len(re.findall(r"<h1>", bench_html)) == 1
+
+
+def test_build_site_fallback_markdown_when_package_missing(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    import builtins
+    import importlib
+    import sys
+
+    real_import = builtins.__import__
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "markdown":
+            raise ImportError("No module named 'markdown'")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    sys.modules.pop("markdown", None)
+    import helpers.reporting.site_builder as sb
+
+    reloaded = importlib.reload(sb)
+    try:
+        assert reloaded.md_lib is None
+        repo = tmp_path / "repo"
+        shutil.copytree(SITE_ROOT, repo)
+        (repo / "specs" / "synthetic-http-bench.md").write_text(
+            "# Duplicate Title\n\n"
+            "> Quote with `inline_code` and **bold** and *italic*.\n\n"
+            "## Section\n\n"
+            "- item one with `io_uring`\n- item two [ok](https://example.com) and [bad](javascript:alert(1))\n\n"
+            "1. step one\n2. step two\n\n"
+            "| Col A | Col B |\n|---|---:|\n| x | 42 |\n\n"
+            "```bash\necho '<script>xss</script>'\n```\n\n"
+            "<script>alert(2)</script>\n",
+            encoding="utf-8",
+        )
+        out = tmp_path / "_site"
+        reloaded.build_site(repo, out)
+
+        err = capsys.readouterr().err
+        notice_lines = [ln for ln in err.splitlines() if "built-in Markdown renderer" in ln]
+        assert len(notice_lines) == 1
+
+        bench_html = (out / "b" / "synthetic-http-bench" / "index.html").read_text(encoding="utf-8")
+        assert len(re.findall(r"<h1>", bench_html)) == 1
+        assert "Duplicate Title" not in bench_html
+        assert "<blockquote>" in bench_html
+        assert "<code>inline_code</code>" in bench_html
+        assert "<strong>bold</strong>" in bench_html
+        assert "<em>italic</em>" in bench_html
+        assert "<code>io_uring</code>" in bench_html
+        assert "<ul><li>" in bench_html
+        assert "<ol><li>" in bench_html
+        assert "<table><thead><tr><th>Col A</th>" in bench_html
+        assert '<pre><code class="language-bash">' in bench_html
+        assert 'href="https://example.com"' in bench_html
+        assert "javascript:alert" not in bench_html
+        assert "<script>alert(2)</script>" not in bench_html
+        assert "&lt;script&gt;alert(2)&lt;/script&gt;" in bench_html
+    finally:
+        monkeypatch.undo()
+        importlib.reload(sb)
