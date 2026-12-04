@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "provider": "gcp",
+  "effective_date": "2026-12-04",
+  "captured_at": "2026-12-04T00:47:14Z",
+  "currency": "USD",
+  "basis": "compute list price, disks and network not included",
+  "sources": [
+    "https://cloud.google.com/products/compute/pricing/general-purpose",
+    "https://cloud.google.com/spot-vms/pricing"
+  ],
+  "regions": {
+    "us-central1": {
+      "c4-standard-16": {
+        "on_demand": 0.79068,
+        "spot": 0.47326
+      },
+      "c4-standard-32": {
+        "on_demand": 1.58136,
+        "spot": 0.94652
+      },
+      "c4-standard-4": {
+        "on_demand": 0.19767,
+        "spot": 0.118315
+      },
+      "c4-standard-8": {
+        "on_demand": 0.39534,
+        "spot": 0.23663
+      },
+      "c4a-standard-16": {
+        "on_demand": 0.7184,
+        "spot": 0.428544
+      },
+      "c4a-standard-4": {
+        "on_demand": 0.1796,
+        "spot": 0.107136
+      },
+      "e2-standard-16": {
+        "on_demand": 0.536091,
+        "spot": 0.321696
+      },
+      "e2-standard-4": {
+        "on_demand": 0.134023,
+        "spot": 0.080424
+      },
+      "e2-standard-8": {
+        "on_demand": 0.268046,
+        "spot": 0.160848
+      },
+      "n2-standard-16": {
+        "on_demand": 0.776944,
+        "spot": 0.466048
+      },
+      "n2-standard-4": {
+        "on_demand": 0.194236,
+        "spot": 0.116512
+      },
+      "n2-standard-8": {
+        "on_demand": 0.388472,
+        "spot": 0.233024
+      },
+      "n4-standard-16": {
+        "on_demand": 0.7256,
+        "spot": 0.413472
+      },
+      "n4-standard-4": {
+        "on_demand": 0.1814,
+        "spot": 0.103368
+      }
+    }
+  }
+}
