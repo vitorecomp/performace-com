@@ -37,11 +37,9 @@ flowchart LR
 ## Benchmark catalog
 
 <!-- perfbench:begin catalog -->
-> **No registered cloud benchmark runs exist yet.** Local smoke runs verify the pipeline only and are never published here.
-
 | Benchmark | Latest Run | Environment | Max RPS within SLO | Verdict | Spec |
 | --- | --- | --- | --- | --- | --- |
-| [Rust (Actix Web) vs Zig (zzz): HTTP server](benchmarks/rust-vs-zig-http/README.md) | No cloud runs yet | — | — | — | [spec](specs/rust-vs-zig-http.md) |
+| [Rust (Actix Web) vs Zig (zzz): HTTP server](benchmarks/rust-vs-zig-http/README.md) | [`20261204-053047-06c7d62`](benchmarks/rust-vs-zig-http/results/20261204-053047-06c7d62/report.md) | c4-standard-4 / c4-standard-16 (us-central1, spot) | Plaintext: Rust · Actix Web: 413,800, Zig · zzz: 349,436<br>JSON: Rust · Actix Web: 399,889, Zig · zzz: 334,308 | Plaintext: Rust · Actix Web +18.4%<br>JSON: Rust · Actix Web +19.6% (1 trial) | [spec](specs/rust-vs-zig-http.md) |
 <!-- perfbench:end catalog -->
 
 ---

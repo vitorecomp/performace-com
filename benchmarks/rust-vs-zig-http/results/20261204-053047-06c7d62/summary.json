@@ -1,0 +1,2759 @@
+{
+  "schema_version": 1,
+  "run_id": "20261204-053047-06c7d62",
+  "profile": "full",
+  "benchmark": {
+    "slug": "rust-vs-zig-http",
+    "title": "Rust (Actix Web) vs Zig (zzz): HTTP server",
+    "summary": "Stepped client ramp comparing Actix Web (Rust) and zzz (Zig) on plaintext and per-request JSON HTTP/1.1 workloads.",
+    "question": "How do Rust (Actix Web) and Zig (zzz) compare on sustained HTTP/1.1 throughput within a 100 ms p99 latency SLO, tail latency, CPU, and memory under a stepped closed-loop client ramp on a 4-vCPU GCP SUT?",
+    "tags": [
+      "http",
+      "rust",
+      "zig"
+    ],
+    "inspired_by": "https://youtu.be/F8p4L3MFuEs"
+  },
+  "started_at": "2026-12-04T05:33:03Z",
+  "finished_at": "2026-12-04T05:58:49Z",
+  "git": {
+    "commit": "06c7d629085fa581e30a3d35dce778acb7a5e897",
+    "dirty": false
+  },
+  "environment": {
+    "provider": "gcp",
+    "region": "us-central1",
+    "zone": "us-central1-a",
+    "provisioning": "spot",
+    "preemptions": 0,
+    "epochs": 1,
+    "hosts": {
+      "sut": {
+        "arch": "amd64",
+        "container_runtime": "Docker version 29.1.3, build 29.1.3-0ubuntu3~24.04.2",
+        "cpu_model": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.30GHz",
+        "host_tuning": {
+          "applied": true,
+          "limits": {
+            "limits_file": "/etc/security/limits.d/99-perfbench.conf",
+            "nofile": 1048576,
+            "process_rlimit_applied": true
+          },
+          "stopped_services": {
+            "apt-daily-upgrade.service": "stopped",
+            "apt-daily-upgrade.timer": "stopped",
+            "apt-daily.service": "stopped",
+            "apt-daily.timer": "stopped",
+            "unattended-upgrades.service": "stopped"
+          },
+          "sysctl": {
+            "fs.file-max": "2097152",
+            "fs.nr_open": "2097152",
+            "net.core.netdev_max_backlog": "16384",
+            "net.core.somaxconn": "65535",
+            "net.ipv4.ip_local_port_range": "1024 65535",
+            "net.ipv4.tcp_fin_timeout": "15",
+            "net.ipv4.tcp_max_syn_backlog": "16384",
+            "net.ipv4.tcp_tw_reuse": "1"
+          }
+        },
+        "image": "ubuntu-2404-noble-amd64-v20261130",
+        "instance_id": "781117699353734801",
+        "internal_ip": "10.42.0.2",
+        "kernel": "7.0.0-1018-gcp",
+        "machine_type": "c4-standard-4",
+        "memory_mb": 14976,
+        "os": "Ubuntu 24.04.5 LTS",
+        "vcpus": 4,
+        "zone": "us-central1-a"
+      },
+      "loadgen": {
+        "arch": "amd64",
+        "container_runtime": "Docker version 29.1.3, build 29.1.3-0ubuntu3~24.04.2",
+        "cpu_model": "INTEL(R) XEON(R) PLATINUM 8581C CPU @ 2.30GHz",
+        "host_tuning": {
+          "applied": true,
+          "limits": {
+            "limits_file": "/etc/security/limits.d/99-perfbench.conf",
+            "nofile": 1048576,
+            "process_rlimit_applied": true
+          },
+          "stopped_services": {
+            "apt-daily-upgrade.service": "stopped",
+            "apt-daily-upgrade.timer": "stopped",
+            "apt-daily.service": "stopped",
+            "apt-daily.timer": "stopped",
+            "unattended-upgrades.service": "stopped"
+          },
+          "sysctl": {
+            "fs.file-max": "2097152",
+            "fs.nr_open": "2097152",
+            "net.core.netdev_max_backlog": "16384",
+            "net.core.somaxconn": "65535",
+            "net.ipv4.ip_local_port_range": "1024 65535",
+            "net.ipv4.tcp_fin_timeout": "15",
+            "net.ipv4.tcp_max_syn_backlog": "16384",
+            "net.ipv4.tcp_tw_reuse": "1"
+          }
+        },
+        "image": "ubuntu-2404-noble-amd64-v20261130",
+        "instance_id": "6308341881721843345",
+        "internal_ip": "10.42.0.3",
+        "kernel": "7.0.0-1018-gcp",
+        "machine_type": "c4-standard-16",
+        "memory_mb": 60260,
+        "os": "Ubuntu 24.04.5 LTS",
+        "vcpus": 16,
+        "zone": "us-central1-a"
+      }
+    },
+    "trials": [
+      {
+        "trial": 1,
+        "epoch": 1,
+        "sut_instance_id": "781117699353734801"
+      }
+    ]
+  },
+  "pricing": {
+    "snapshot": "helpers/infra/pricing/gcp-2026-12-04.json",
+    "currency": "USD",
+    "region": "us-central1",
+    "sut_usd_per_hour": {
+      "on_demand": 0.19767,
+      "spot": 0.118315
+    },
+    "run_cost_estimate_usd": 0.253702,
+    "basis": "compute list price, disks and network not included"
+  },
+  "config": {
+    "trials": 1,
+    "sut_resources": {
+      "cpus": 4.0,
+      "memory_mb": 8192
+    },
+    "single_trial_margin_pct": 10
+  },
+  "candidates": [
+    {
+      "name": "rust-actix",
+      "display_name": "Rust · Actix Web",
+      "language": "Rust",
+      "language_version": "1.100.1",
+      "framework": "actix-web",
+      "framework_version": "4.20.0",
+      "color": "#D9822B",
+      "tuning": {
+        "workers": "4",
+        "backlog": "8192",
+        "max_connections": "16384 per worker",
+        "keep_alive": "os",
+        "io_backend": "epoll (tokio/mio)",
+        "build": "release, opt-level=3, lto=fat, codegen-units=1, panic=abort, strip=symbols"
+      },
+      "image_size_bytes": 10325458,
+      "build_seconds": 82.503
+    },
+    {
+      "name": "zig-zzz",
+      "display_name": "Zig · zzz",
+      "language": "Zig",
+      "language_version": "0.17.1",
+      "framework": "zzz",
+      "framework_version": "0.3.3",
+      "color": "#3B82F6",
+      "tuning": {
+        "workers": "4",
+        "backlog": "8192 (per-worker SO_REUSEPORT)",
+        "max_connection_count": "4096 per worker (16384 total, static pool)",
+        "max_keepalive_count": "unlimited",
+        "socket_buffer_size": "2KiB",
+        "stack_size": "64KiB",
+        "io_backend": "epoll (tardy)",
+        "allocator": "std.heap.smp_allocator",
+        "build": "ReleaseFast, strip=true"
+      },
+      "image_size_bytes": 9342405,
+      "build_seconds": 176.067
+    }
+  ],
+  "parity": [
+    {
+      "id": "build",
+      "aspect": "Build optimisation",
+      "values": {
+        "rust-actix": "cargo build --release --locked (opt-level=3, lto=fat, codegen-units=1, panic=abort, strip=symbols)",
+        "zig-zzz": "zig build -Doptimize=ReleaseFast (strip=true)"
+      }
+    },
+    {
+      "id": "concurrency",
+      "aspect": "Worker threads",
+      "same": "4, one per vCPU (read from WORKERS env var)"
+    },
+    {
+      "id": "resources",
+      "aspect": "CPU and memory limit",
+      "same": "4 CPUs, 8192 MB, RLIMIT_NOFILE 1048576"
+    },
+    {
+      "id": "workload",
+      "aspect": "Requests and responses",
+      "same": "identical HTTP/1.1 keep-alive requests; byte-identical 13-byte /hello and 52-byte per-request serialized /json bodies; no request logging"
+    },
+    {
+      "id": "tuning",
+      "aspect": "Non-default settings",
+      "values": {
+        "rust-actix": "backlog=8192 (default 1024), max_connections=16384/worker (default 25000), keep_alive=KeepAlive::Os (default 5s)",
+        "zig-zzz": "Tardy(.epoll) (default .auto/io_uring blocked by container seccomp), per-worker SO_REUSEPORT sockets with backlog=8192 (default 4096), pooling=.static with size_tasks_initial=4160 and max_connection_count=4096/worker (16384 total), socket_buffer_size=2KiB (default 1MiB), stack_size=64KiB (default 1MiB), log_level=.err, std.heap.smp_allocator"
+      }
+    },
+    {
+      "id": "io_backend",
+      "aspect": "Linux I/O multiplexing",
+      "same": "epoll (Actix Web via Tokio/mio; zzz via Tardy(.epoll))"
+    },
+    {
+      "id": "base_image",
+      "aspect": "Runtime container image",
+      "same": "gcr.io/distroless/cc-debian12:nonroot (non-root user nonroot)"
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "plaintext",
+      "title": "Plaintext",
+      "description": "GET /hello over HTTP/1.1 keep-alive; expects 200 text/plain with exact 13-byte body 'Hello, world!'.",
+      "load": {
+        "driver": "ramp-http",
+        "think_time_ms": 10.0,
+        "slo": {
+          "p99_ms": 100.0,
+          "max_error_rate": 0.001
+        }
+      },
+      "results": [
+        {
+          "candidate": "rust-actix",
+          "kpis": {
+            "peak_rps": 413800.333,
+            "max_rps_within_slo": 413800.333,
+            "error_rate": 0.0,
+            "requests_total": 56470566.0,
+            "errors_total": 0.0,
+            "cpu_pct_at_slo": 96.39659398297499,
+            "cpu_pct_at_peak": 96.39659398297499,
+            "cpu_pct_max": 99.79563541710377,
+            "mem_mb_idle": 5.554176,
+            "mem_mb_at_slo": 198.801408,
+            "mem_mb_max": 198.94272,
+            "rps_per_vcpu": 103450.08325,
+            "startup_ms": 692.056,
+            "peak_stage": 16,
+            "slo_stage": 16,
+            "latency_ms_at_slo": {
+              "p50": 2.005,
+              "p90": 33.023,
+              "p95": 55.871,
+              "p99": 61.567,
+              "p999": 85.311,
+              "max": 114.879,
+              "mean": 9.372
+            },
+            "latency_ms_at_peak": {
+              "p50": 2.005,
+              "p90": 33.023,
+              "p95": 55.871,
+              "p99": 61.567,
+              "p999": 85.311,
+              "max": 114.879,
+              "mean": 9.372
+            },
+            "usd_per_million_requests": 0.000133,
+            "usd_per_million_requests_spot": 7.9e-05
+          },
+          "spread": {
+            "max_rps_within_slo": {
+              "min": 413800.333,
+              "max": 413800.333
+            },
+            "peak_rps": {
+              "min": 413800.333,
+              "max": 413800.333
+            }
+          },
+          "trials": [
+            {
+              "trial": 1,
+              "kpis": {
+                "peak_rps": 413800.333,
+                "peak_stage": 16,
+                "max_rps_within_slo": 413800.333,
+                "slo_stage": 16,
+                "latency_ms_at_slo": {
+                  "p50": 2.005,
+                  "p90": 33.023,
+                  "p95": 55.871,
+                  "p99": 61.567,
+                  "p999": 85.311,
+                  "max": 114.879,
+                  "mean": 9.372
+                },
+                "latency_ms_at_peak": {
+                  "p50": 2.005,
+                  "p90": 33.023,
+                  "p95": 55.871,
+                  "p99": 61.567,
+                  "p999": 85.311,
+                  "max": 114.879,
+                  "mean": 9.372
+                },
+                "error_rate": 0.0,
+                "requests_total": 56470566,
+                "errors_total": 0,
+                "cpu_pct_at_slo": 96.39659398297499,
+                "cpu_pct_at_peak": 96.39659398297499,
+                "cpu_pct_max": 99.79563541710377,
+                "mem_mb_idle": 5.554176,
+                "mem_mb_at_slo": 198.801408,
+                "mem_mb_max": 198.94272,
+                "rps_per_vcpu": 103450.08325,
+                "startup_ms": 692.056,
+                "usd_per_million_requests": 0.000133,
+                "usd_per_million_requests_spot": 7.9e-05
+              },
+              "validity": {
+                "ok": true,
+                "warnings": [
+                  "cpu_throttled"
+                ],
+                "saturated": true,
+                "loadgen_cpu_pct_max": 37.14568749070138,
+                "throttled_s": 0.028479,
+                "telemetry_complete": true,
+                "conformance_passed": true,
+                "sut_restarts": 0,
+                "oom_killed": false
+              }
+            }
+          ],
+          "stages": [
+            {
+              "stage": 1,
+              "clients": 500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 50000.0,
+              "rps": 46886.0,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.583,
+                "p90": 0.785,
+                "p95": 0.962,
+                "p99": 0.98,
+                "p999": 1.0,
+                "max": 1.495,
+                "mean": 0.663
+              },
+              "sut_cpu_pct": 13.837302083770332,
+              "sut_container_cpu_pct": 9.318818898955984,
+              "sut_mem_mb": 16.993621333333333,
+              "loadgen_cpu_pct": 4.703875005245216,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 2,
+              "clients": 1000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 100100.1001001001,
+              "rps": 93831.25,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.593,
+                "p90": 0.795,
+                "p95": 0.962,
+                "p99": 0.986,
+                "p999": 1.025,
+                "max": 1.67,
+                "mean": 0.667
+              },
+              "sut_cpu_pct": 25.58233332633969,
+              "sut_container_cpu_pct": 18.891186388198037,
+              "sut_mem_mb": 29.697365333333334,
+              "loadgen_cpu_pct": 9.538322920600564,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 3,
+              "clients": 1500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 150165.18169986983,
+              "rps": 140637.667,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.612,
+                "p90": 0.81,
+                "p95": 0.962,
+                "p99": 0.996,
+                "p999": 1.06,
+                "max": 3.041,
+                "mean": 0.676
+              },
+              "sut_cpu_pct": 34.49602082371711,
+              "sut_container_cpu_pct": 29.03683202362558,
+              "sut_mem_mb": 41.57917866666667,
+              "loadgen_cpu_pct": 14.065281257033341,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 4,
+              "clients": 2000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 200180.16214593133,
+              "rps": 187289.25,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.636,
+                "p90": 0.842,
+                "p95": 0.964,
+                "p99": 1.032,
+                "p999": 1.208,
+                "max": 3.391,
+                "mean": 0.686
+              },
+              "sut_cpu_pct": 36.24504166841501,
+              "sut_container_cpu_pct": 39.9445727952227,
+              "sut_mem_mb": 53.35176533333333,
+              "loadgen_cpu_pct": 19.279624998569485,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 5,
+              "clients": 2500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 250400.64102564103,
+              "rps": 233520.667,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.693,
+                "p90": 0.954,
+                "p95": 1.02,
+                "p99": 1.248,
+                "p999": 2.175,
+                "max": 5.351,
+                "mean": 0.72
+              },
+              "sut_cpu_pct": 44.92557289699723,
+              "sut_container_cpu_pct": 51.15393674875846,
+              "sut_mem_mb": 65.71349333333333,
+              "loadgen_cpu_pct": 23.688791672388714,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 6,
+              "clients": 3000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 300360.43251902284,
+              "rps": 278389.917,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.752,
+                "p90": 1.093,
+                "p95": 1.255,
+                "p99": 1.649,
+                "p999": 3.563,
+                "max": 7.095,
+                "mean": 0.787
+              },
+              "sut_cpu_pct": 55.676583329836554,
+              "sut_container_cpu_pct": 62.21193455591945,
+              "sut_mem_mb": 77.95712,
+              "loadgen_cpu_pct": 27.759000003337864,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 7,
+              "clients": 3500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 350560.89743589744,
+              "rps": 315695.0,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.788,
+                "p90": 2.265,
+                "p95": 2.747,
+                "p99": 3.501,
+                "p999": 5.395,
+                "max": 8.207,
+                "mean": 1.101
+              },
+              "sut_cpu_pct": 64.79960416754069,
+              "sut_container_cpu_pct": 72.58715428767358,
+              "sut_mem_mb": 90.259456,
+              "loadgen_cpu_pct": 30.61613541344799,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 8,
+              "clients": 4000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 400360.32429186266,
+              "rps": 338618.333,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.832,
+                "p90": 5.739,
+                "p95": 6.375,
+                "p99": 7.283,
+                "p999": 8.375,
+                "max": 10.543,
+                "mean": 1.821
+              },
+              "sut_cpu_pct": 71.92062499125787,
+              "sut_container_cpu_pct": 79.2506705176318,
+              "sut_mem_mb": 101.92964266666667,
+              "loadgen_cpu_pct": 31.95887500047685,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 9,
+              "clients": 4500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 450450.4504504504,
+              "rps": 344812.667,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.864,
+                "p90": 9.895,
+                "p95": 10.879,
+                "p99": 12.439,
+                "p999": 14.063,
+                "max": 16.495,
+                "mean": 3.059
+              },
+              "sut_cpu_pct": 79.26784373819827,
+              "sut_container_cpu_pct": 83.28641549820202,
+              "sut_mem_mb": 114.32482133333333,
+              "loadgen_cpu_pct": 32.2139479170243,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 10,
+              "clients": 5000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 500600.72086503805,
+              "rps": 355324.0,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.858,
+                "p90": 14.015,
+                "p95": 15.127,
+                "p99": 16.479,
+                "p999": 17.807,
+                "max": 22.159,
+                "mean": 4.082
+              },
+              "sut_cpu_pct": 83.38887498776133,
+              "sut_container_cpu_pct": 86.54714371328892,
+              "sut_mem_mb": 126.49472000000002,
+              "loadgen_cpu_pct": 32.47868749499325,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 11,
+              "clients": 5500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 550550.5505505506,
+              "rps": 370160.667,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.859,
+                "p90": 17.919,
+                "p95": 19.535,
+                "p99": 20.863,
+                "p999": 21.903,
+                "max": 23.823,
+                "mean": 4.867
+              },
+              "sut_cpu_pct": 84.80060417453454,
+              "sut_container_cpu_pct": 89.40367579715758,
+              "sut_mem_mb": 138.82641066666667,
+              "loadgen_cpu_pct": 34.42938541869315,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 12,
+              "clients": 6000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 600240.0960384153,
+              "rps": 380490.0,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.862,
+                "p90": 23.439,
+                "p95": 26.287,
+                "p99": 28.607,
+                "p999": 31.727,
+                "max": 34.655,
+                "mean": 5.771
+              },
+              "sut_cpu_pct": 88.48216668764746,
+              "sut_container_cpu_pct": 92.29086622187299,
+              "sut_mem_mb": 150.76010666666667,
+              "loadgen_cpu_pct": 34.84558333953216,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 13,
+              "clients": 6500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 650520.4163330664,
+              "rps": 394241.5,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.858,
+                "p90": 20.863,
+                "p95": 33.791,
+                "p99": 38.783,
+                "p999": 43.583,
+                "max": 46.239,
+                "mean": 6.492
+              },
+              "sut_cpu_pct": 92.89581248164177,
+              "sut_container_cpu_pct": 94.95277449188677,
+              "sut_mem_mb": 162.832384,
+              "loadgen_cpu_pct": 35.41206249594689,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 14,
+              "clients": 7000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 700700.7007007006,
+              "rps": 403695.917,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.885,
+                "p90": 26.447,
+                "p95": 44.063,
+                "p99": 48.639,
+                "p999": 56.575,
+                "max": 64.255,
+                "mean": 7.351
+              },
+              "sut_cpu_pct": 97.19096874694019,
+              "sut_container_cpu_pct": 97.62449737269587,
+              "sut_mem_mb": 174.87121066666666,
+              "loadgen_cpu_pct": 35.67518749833106,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 15,
+              "clients": 7500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 750300.1200480192,
+              "rps": 408487.333,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 1.221,
+                "p90": 32.863,
+                "p95": 52.703,
+                "p99": 57.087,
+                "p999": 62.111,
+                "max": 82.047,
+                "mean": 8.362
+              },
+              "sut_cpu_pct": 99.79563541710377,
+              "sut_container_cpu_pct": 99.45950164308333,
+              "sut_mem_mb": 186.83630933333333,
+              "loadgen_cpu_pct": 35.840906247496605,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 16,
+              "clients": 8000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 800320.1280512206,
+              "rps": 413800.333,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 2.005,
+                "p90": 33.023,
+                "p95": 55.871,
+                "p99": 61.567,
+                "p999": 85.311,
+                "max": 114.879,
+                "mean": 9.372
+              },
+              "sut_cpu_pct": 96.39659398297499,
+              "sut_container_cpu_pct": 97.72994312438334,
+              "sut_mem_mb": 198.801408,
+              "loadgen_cpu_pct": 34.66064577301345,
+              "meets_slo": true,
+              "loadgen_limited": false
+            }
+          ],
+          "validity": {
+            "ok": true,
+            "warnings": [
+              "cpu_throttled"
+            ],
+            "saturated": true,
+            "loadgen_cpu_pct_max": 37.14568749070138,
+            "throttled_s": 0.028479,
+            "telemetry_complete": true,
+            "conformance_passed": true,
+            "sut_restarts": 0,
+            "oom_killed": false
+          },
+          "response_sample": {
+            "body_bytes": 13,
+            "headers_bytes": 98,
+            "status": 200
+          }
+        },
+        {
+          "candidate": "zig-zzz",
+          "kpis": {
+            "peak_rps": 349435.583,
+            "max_rps_within_slo": 349435.583,
+            "error_rate": 3.064668139524947e-06,
+            "requests_total": 50250139.0,
+            "errors_total": 154.0,
+            "cpu_pct_at_slo": 99.96709375083424,
+            "cpu_pct_at_peak": 99.96709375083424,
+            "cpu_pct_max": 99.96709375083424,
+            "mem_mb_idle": 10.442069333333334,
+            "mem_mb_at_slo": 147.29216,
+            "mem_mb_max": 190.89408,
+            "rps_per_vcpu": 87358.89575,
+            "startup_ms": 562.501,
+            "peak_stage": 12,
+            "slo_stage": 12,
+            "latency_ms_at_slo": {
+              "p50": 1.642,
+              "p90": 19.871,
+              "p95": 34.847,
+              "p99": 46.175,
+              "p999": 53.247,
+              "max": 179.327,
+              "mean": 7.177
+            },
+            "latency_ms_at_peak": {
+              "p50": 1.642,
+              "p90": 19.871,
+              "p95": 34.847,
+              "p99": 46.175,
+              "p999": 53.247,
+              "max": 179.327,
+              "mean": 7.177
+            },
+            "usd_per_million_requests": 0.000157,
+            "usd_per_million_requests_spot": 9.4e-05
+          },
+          "spread": {
+            "max_rps_within_slo": {
+              "min": 349435.583,
+              "max": 349435.583
+            },
+            "peak_rps": {
+              "min": 349435.583,
+              "max": 349435.583
+            }
+          },
+          "trials": [
+            {
+              "trial": 1,
+              "kpis": {
+                "peak_rps": 349435.583,
+                "peak_stage": 12,
+                "max_rps_within_slo": 349435.583,
+                "slo_stage": 12,
+                "latency_ms_at_slo": {
+                  "p50": 1.642,
+                  "p90": 19.871,
+                  "p95": 34.847,
+                  "p99": 46.175,
+                  "p999": 53.247,
+                  "max": 179.327,
+                  "mean": 7.177
+                },
+                "latency_ms_at_peak": {
+                  "p50": 1.642,
+                  "p90": 19.871,
+                  "p95": 34.847,
+                  "p99": 46.175,
+                  "p999": 53.247,
+                  "max": 179.327,
+                  "mean": 7.177
+                },
+                "error_rate": 3.064668139524947e-06,
+                "requests_total": 50250139,
+                "errors_total": 154,
+                "cpu_pct_at_slo": 99.96709375083424,
+                "cpu_pct_at_peak": 99.96709375083424,
+                "cpu_pct_max": 99.96709375083424,
+                "mem_mb_idle": 10.442069333333334,
+                "mem_mb_at_slo": 147.29216,
+                "mem_mb_max": 190.89408,
+                "rps_per_vcpu": 87358.89575,
+                "startup_ms": 562.501,
+                "usd_per_million_requests": 0.000157,
+                "usd_per_million_requests_spot": 9.4e-05
+              },
+              "validity": {
+                "ok": true,
+                "warnings": [
+                  "cpu_throttled"
+                ],
+                "saturated": true,
+                "loadgen_cpu_pct_max": 33.04771867394436,
+                "throttled_s": 0.139469,
+                "telemetry_complete": true,
+                "conformance_passed": true,
+                "sut_restarts": 0,
+                "oom_killed": false
+              }
+            }
+          ],
+          "stages": [
+            {
+              "stage": 1,
+              "clients": 500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 49995.00049995001,
+              "rps": 46913.833,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.582,
+                "p90": 0.78,
+                "p95": 0.95,
+                "p99": 0.977,
+                "p999": 0.997,
+                "max": 3.085,
+                "mean": 0.656
+              },
+              "sut_cpu_pct": 16.808229158322103,
+              "sut_container_cpu_pct": 11.865133479830623,
+              "sut_mem_mb": 21.510143999999997,
+              "loadgen_cpu_pct": 5.037317728002977,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 2,
+              "clients": 1000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 100100.1001001001,
+              "rps": 93859.083,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.592,
+                "p90": 0.789,
+                "p95": 0.955,
+                "p99": 0.984,
+                "p999": 1.017,
+                "max": 1.514,
+                "mean": 0.663
+              },
+              "sut_cpu_pct": 31.23770835002257,
+              "sut_container_cpu_pct": 26.19731177540818,
+              "sut_mem_mb": 33.540096,
+              "loadgen_cpu_pct": 11.109020849069012,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 3,
+              "clients": 1500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 150165.18169986983,
+              "rps": 140693.75,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.611,
+                "p90": 0.806,
+                "p95": 0.951,
+                "p99": 0.994,
+                "p999": 1.073,
+                "max": 6.667,
+                "mean": 0.672
+              },
+              "sut_cpu_pct": 49.77797920505225,
+              "sut_container_cpu_pct": 40.26650211362689,
+              "sut_mem_mb": 45.32974933333333,
+              "loadgen_cpu_pct": 15.440854171911944,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 4,
+              "clients": 2000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 200180.16214593133,
+              "rps": 187105.5,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.663,
+                "p90": 0.877,
+                "p95": 0.972,
+                "p99": 1.083,
+                "p999": 1.443,
+                "max": 3.857,
+                "mean": 0.697
+              },
+              "sut_cpu_pct": 71.48888542751509,
+              "sut_container_cpu_pct": 53.83378488436887,
+              "sut_mem_mb": 56.98491733333333,
+              "loadgen_cpu_pct": 18.425692712267328,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 5,
+              "clients": 2500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 250400.64102564103,
+              "rps": 232502.333,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.747,
+                "p90": 1.04,
+                "p95": 1.172,
+                "p99": 1.547,
+                "p999": 3.099,
+                "max": 6.099,
+                "mean": 0.767
+              },
+              "sut_cpu_pct": 84.25522918502466,
+              "sut_container_cpu_pct": 66.22611956862409,
+              "sut_mem_mb": 68.59707733333333,
+              "loadgen_cpu_pct": 22.392411475380328,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 6,
+              "clients": 3000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 300360.43251902284,
+              "rps": 275040.25,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.785,
+                "p90": 1.374,
+                "p95": 1.675,
+                "p99": 2.831,
+                "p999": 5.615,
+                "max": 9.967,
+                "mean": 0.918
+              },
+              "sut_cpu_pct": 90.93963542083874,
+              "sut_container_cpu_pct": 78.09902415588054,
+              "sut_mem_mb": 80.22357333333333,
+              "loadgen_cpu_pct": 26.797984396417956,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 7,
+              "clients": 3500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 350560.89743589744,
+              "rps": 298724.25,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.858,
+                "p90": 4.751,
+                "p95": 5.383,
+                "p99": 6.423,
+                "p999": 7.571,
+                "max": 10.231,
+                "mean": 1.731
+              },
+              "sut_cpu_pct": 92.77745832999535,
+              "sut_container_cpu_pct": 84.75927620391649,
+              "sut_mem_mb": 91.82890666666667,
+              "loadgen_cpu_pct": 29.01427084207538,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 8,
+              "clients": 4000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 400400.4004004004,
+              "rps": 308890.25,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.895,
+                "p90": 7.975,
+                "p95": 8.727,
+                "p99": 9.799,
+                "p999": 11.327,
+                "max": 19.823,
+                "mean": 2.958
+              },
+              "sut_cpu_pct": 95.32553125917904,
+              "sut_container_cpu_pct": 88.52678214341705,
+              "sut_mem_mb": 102.44642133333333,
+              "loadgen_cpu_pct": 29.30447396139302,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 9,
+              "clients": 4500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 450450.4504504504,
+              "rps": 319458.083,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.88,
+                "p90": 12.975,
+                "p95": 14.135,
+                "p99": 16.071,
+                "p999": 17.951,
+                "max": 30.399,
+                "mean": 4.097
+              },
+              "sut_cpu_pct": 97.6759062558409,
+              "sut_container_cpu_pct": 92.40683094532683,
+              "sut_mem_mb": 113.77595733333334,
+              "loadgen_cpu_pct": 30.123432303468316,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 10,
+              "clients": 5000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 500550.60566623276,
+              "rps": 326676.5,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.888,
+                "p90": 18.511,
+                "p95": 21.119,
+                "p99": 25.695,
+                "p999": 33.503,
+                "max": 49.055,
+                "mean": 5.317
+              },
+              "sut_cpu_pct": 99.19957291583235,
+              "sut_container_cpu_pct": 96.17789419865612,
+              "sut_mem_mb": 125.208576,
+              "loadgen_cpu_pct": 30.354166666666714,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 11,
+              "clients": 5500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 550550.5505505506,
+              "rps": 343228.75,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.979,
+                "p90": 18.415,
+                "p95": 28.191,
+                "p99": 37.887,
+                "p999": 51.071,
+                "max": 62.079,
+                "mean": 6.027
+              },
+              "sut_cpu_pct": 99.78408332665758,
+              "sut_container_cpu_pct": 98.39594030766084,
+              "sut_mem_mb": 136.27869866666666,
+              "loadgen_cpu_pct": 31.929010421037656,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 12,
+              "clients": 6000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 600360.2161296778,
+              "rps": 349435.583,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 1.642,
+                "p90": 19.871,
+                "p95": 34.847,
+                "p99": 46.175,
+                "p999": 53.247,
+                "max": 179.327,
+                "mean": 7.177
+              },
+              "sut_cpu_pct": 99.96709375083424,
+              "sut_container_cpu_pct": 99.64836751360848,
+              "sut_mem_mb": 147.29216,
+              "loadgen_cpu_pct": 32.596604168415055,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 13,
+              "clients": 6500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 650390.2341404844,
+              "rps": 336600.667,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 3.261,
+                "p90": 26.159,
+                "p95": 38.847,
+                "p99": 50.847,
+                "p999": 60.543,
+                "max": 93.119,
+                "mean": 9.316
+              },
+              "sut_cpu_pct": 99.90742707749239,
+              "sut_container_cpu_pct": 99.65104273836569,
+              "sut_mem_mb": 157.12597333333335,
+              "loadgen_cpu_pct": 29.906963542103753,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 14,
+              "clients": 7000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 700420.2521512908,
+              "rps": 324105.833,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 4.651,
+                "p90": 29.359,
+                "p95": 50.271,
+                "p99": 59.231,
+                "p999": 64.991,
+                "max": 346.623,
+                "mean": 11.602
+              },
+              "sut_cpu_pct": 99.9341875016692,
+              "sut_container_cpu_pct": 99.60905041032504,
+              "sut_mem_mb": 167.68341333333333,
+              "loadgen_cpu_pct": 30.114401017626147,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 15,
+              "clients": 7500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 750450.2701620973,
+              "rps": 289708.917,
+              "error_rate": 1.9e-05,
+              "errors": {
+                "timeout": 67,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 6.683,
+                "p90": 49.183,
+                "p95": 63.583,
+                "p99": 73.919,
+                "p999": 80.575,
+                "max": 97.471,
+                "mean": 15.871
+              },
+              "sut_cpu_pct": 99.92494791249389,
+              "sut_container_cpu_pct": 99.57899884596084,
+              "sut_mem_mb": 177.28853333333333,
+              "loadgen_cpu_pct": 28.324416677157,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 16,
+              "clients": 8000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 800640.5124099279,
+              "rps": 314555.167,
+              "error_rate": 2.3e-05,
+              "errors": {
+                "timeout": 87,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 6.967,
+                "p90": 44.351,
+                "p95": 60.063,
+                "p99": 68.031,
+                "p999": 76.031,
+                "max": 885.759,
+                "mean": 15.493
+              },
+              "sut_cpu_pct": 96.15866629282597,
+              "sut_container_cpu_pct": 99.54107119883939,
+              "sut_mem_mb": 187.51214933333333,
+              "loadgen_cpu_pct": 28.823713396986324,
+              "meets_slo": true,
+              "loadgen_limited": false
+            }
+          ],
+          "validity": {
+            "ok": true,
+            "warnings": [
+              "cpu_throttled"
+            ],
+            "saturated": true,
+            "loadgen_cpu_pct_max": 33.04771867394436,
+            "throttled_s": 0.139469,
+            "telemetry_complete": true,
+            "conformance_passed": true,
+            "sut_restarts": 0,
+            "oom_killed": false
+          },
+          "response_sample": {
+            "body_bytes": 13,
+            "headers_bytes": 83,
+            "status": 200
+          }
+        }
+      ],
+      "verdict": {
+        "metric": "max_rps_within_slo",
+        "leader": "rust-actix",
+        "margin_pct": 18.42,
+        "conclusive": true,
+        "note": "rust-actix leads zig-zzz by 18.4% (>= 10% threshold; 1 trial measures no run-to-run variation)."
+      }
+    },
+    {
+      "name": "json",
+      "title": "JSON",
+      "description": "GET /json over HTTP/1.1 keep-alive; expects 200 application/json serialized per request with exact 52-byte body '{\"message\":\"Hello, world!\",\"status\":\"ok\",\"code\":200}'.",
+      "load": {
+        "driver": "ramp-http",
+        "think_time_ms": 10.0,
+        "slo": {
+          "p99_ms": 100.0,
+          "max_error_rate": 0.001
+        }
+      },
+      "results": [
+        {
+          "candidate": "rust-actix",
+          "kpis": {
+            "peak_rps": 399888.833,
+            "max_rps_within_slo": 399888.833,
+            "error_rate": 0.0,
+            "requests_total": 55123124.0,
+            "errors_total": 0.0,
+            "cpu_pct_at_slo": 99.8124999999997,
+            "cpu_pct_at_peak": 99.8124999999997,
+            "cpu_pct_max": 99.8124999999997,
+            "mem_mb_idle": 5.541888,
+            "mem_mb_at_slo": 186.90730666666664,
+            "mem_mb_max": 198.754304,
+            "rps_per_vcpu": 99972.20825,
+            "startup_ms": 553.599,
+            "peak_stage": 15,
+            "slo_stage": 15,
+            "latency_ms_at_slo": {
+              "p50": 1.348,
+              "p90": 32.831,
+              "p95": 57.535,
+              "p99": 65.375,
+              "p999": 79.295,
+              "max": 83.519,
+              "mean": 8.754
+            },
+            "latency_ms_at_peak": {
+              "p50": 1.348,
+              "p90": 32.831,
+              "p95": 57.535,
+              "p99": 65.375,
+              "p999": 79.295,
+              "max": 83.519,
+              "mean": 8.754
+            },
+            "usd_per_million_requests": 0.000137,
+            "usd_per_million_requests_spot": 8.2e-05
+          },
+          "spread": {
+            "max_rps_within_slo": {
+              "min": 399888.833,
+              "max": 399888.833
+            },
+            "peak_rps": {
+              "min": 399888.833,
+              "max": 399888.833
+            }
+          },
+          "trials": [
+            {
+              "trial": 1,
+              "kpis": {
+                "peak_rps": 399888.833,
+                "peak_stage": 15,
+                "max_rps_within_slo": 399888.833,
+                "slo_stage": 15,
+                "latency_ms_at_slo": {
+                  "p50": 1.348,
+                  "p90": 32.831,
+                  "p95": 57.535,
+                  "p99": 65.375,
+                  "p999": 79.295,
+                  "max": 83.519,
+                  "mean": 8.754
+                },
+                "latency_ms_at_peak": {
+                  "p50": 1.348,
+                  "p90": 32.831,
+                  "p95": 57.535,
+                  "p99": 65.375,
+                  "p999": 79.295,
+                  "max": 83.519,
+                  "mean": 8.754
+                },
+                "error_rate": 0.0,
+                "requests_total": 55123124,
+                "errors_total": 0,
+                "cpu_pct_at_slo": 99.8124999999997,
+                "cpu_pct_at_peak": 99.8124999999997,
+                "cpu_pct_max": 99.8124999999997,
+                "mem_mb_idle": 5.541888,
+                "mem_mb_at_slo": 186.90730666666664,
+                "mem_mb_max": 198.754304,
+                "rps_per_vcpu": 99972.20825,
+                "startup_ms": 553.599,
+                "usd_per_million_requests": 0.000137,
+                "usd_per_million_requests_spot": 8.2e-05
+              },
+              "validity": {
+                "ok": true,
+                "warnings": [
+                  "cpu_throttled"
+                ],
+                "saturated": true,
+                "loadgen_cpu_pct_max": 40.63646873831708,
+                "throttled_s": 0.053593,
+                "telemetry_complete": true,
+                "conformance_passed": true,
+                "sut_restarts": 0,
+                "oom_killed": false
+              }
+            }
+          ],
+          "stages": [
+            {
+              "stage": 1,
+              "clients": 500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 50000.0,
+              "rps": 46914.75,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.581,
+                "p90": 0.785,
+                "p95": 0.959,
+                "p99": 0.98,
+                "p999": 1.001,
+                "max": 3.085,
+                "mean": 0.656
+              },
+              "sut_cpu_pct": 14.68779164552648,
+              "sut_container_cpu_pct": 10.123449091614782,
+              "sut_mem_mb": 17.234602666666664,
+              "loadgen_cpu_pct": 5.396671876311269,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 2,
+              "clients": 1000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 100100.1001001001,
+              "rps": 93883.167,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.591,
+                "p90": 0.792,
+                "p95": 0.953,
+                "p99": 0.984,
+                "p999": 1.019,
+                "max": 2.707,
+                "mean": 0.66
+              },
+              "sut_cpu_pct": 27.562812477350462,
+              "sut_container_cpu_pct": 19.930280917058884,
+              "sut_mem_mb": 29.589504,
+              "loadgen_cpu_pct": 10.51150000095363,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 3,
+              "clients": 1500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 150165.18169986983,
+              "rps": 140612.333,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.616,
+                "p90": 0.822,
+                "p95": 0.964,
+                "p99": 1.002,
+                "p999": 1.084,
+                "max": 7.431,
+                "mean": 0.677
+              },
+              "sut_cpu_pct": 41.31288538873292,
+              "sut_container_cpu_pct": 30.597568029097705,
+              "sut_mem_mb": 41.746432,
+              "loadgen_cpu_pct": 14.88556770980371,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 4,
+              "clients": 2000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 200180.16214593133,
+              "rps": 187109.333,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.655,
+                "p90": 0.883,
+                "p95": 0.973,
+                "p99": 1.065,
+                "p999": 1.251,
+                "max": 2.453,
+                "mean": 0.696
+              },
+              "sut_cpu_pct": 55.95872913797706,
+              "sut_container_cpu_pct": 41.3281742055565,
+              "sut_mem_mb": 53.41388800000001,
+              "loadgen_cpu_pct": 18.727500001589565,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 5,
+              "clients": 2500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 250400.64102564103,
+              "rps": 233039.083,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.734,
+                "p90": 0.984,
+                "p95": 1.066,
+                "p99": 1.298,
+                "p999": 2.293,
+                "max": 5.743,
+                "mean": 0.742
+              },
+              "sut_cpu_pct": 69.81277081370365,
+              "sut_container_cpu_pct": 53.55055150082259,
+              "sut_mem_mb": 65.71485866666667,
+              "loadgen_cpu_pct": 22.89190625150998,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 6,
+              "clients": 3000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 300360.43251902284,
+              "rps": 277710.917,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.767,
+                "p90": 1.128,
+                "p95": 1.273,
+                "p99": 1.691,
+                "p999": 3.759,
+                "max": 6.367,
+                "mean": 0.813
+              },
+              "sut_cpu_pct": 78.89581250150997,
+              "sut_container_cpu_pct": 65.26338792813571,
+              "sut_mem_mb": 78.237696,
+              "loadgen_cpu_pct": 28.543046876788097,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 7,
+              "clients": 3500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 350560.89743589744,
+              "rps": 310750.667,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.809,
+                "p90": 3.031,
+                "p95": 3.347,
+                "p99": 4.089,
+                "p999": 6.667,
+                "max": 13.847,
+                "mean": 1.277
+              },
+              "sut_cpu_pct": 85.95829166968679,
+              "sut_container_cpu_pct": 74.98437205267744,
+              "sut_mem_mb": 90.22327466666667,
+              "loadgen_cpu_pct": 32.91985937456294,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 8,
+              "clients": 4000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 400360.32429186266,
+              "rps": 332471.75,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.918,
+                "p90": 6.431,
+                "p95": 7.023,
+                "p99": 7.947,
+                "p999": 9.063,
+                "max": 11.975,
+                "mean": 2.039
+              },
+              "sut_cpu_pct": 88.41677082578343,
+              "sut_container_cpu_pct": 81.1806014569779,
+              "sut_mem_mb": 101.896192,
+              "loadgen_cpu_pct": 36.03498958547921,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 9,
+              "clients": 4500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 450495.54509960953,
+              "rps": 343549.417,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.864,
+                "p90": 10.103,
+                "p95": 10.759,
+                "p99": 11.863,
+                "p999": 13.279,
+                "max": 15.191,
+                "mean": 3.109
+              },
+              "sut_cpu_pct": 92.20838541289187,
+              "sut_container_cpu_pct": 84.54330395165576,
+              "sut_mem_mb": 114.34871466666668,
+              "loadgen_cpu_pct": 36.85410937170204,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 10,
+              "clients": 5000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 500500.5005005005,
+              "rps": 357199.5,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.876,
+                "p90": 13.679,
+                "p95": 14.871,
+                "p99": 16.463,
+                "p999": 17.999,
+                "max": 21.151,
+                "mean": 4.007
+              },
+              "sut_cpu_pct": 95.01048957804794,
+              "sut_container_cpu_pct": 87.1690766209562,
+              "sut_mem_mb": 126.363648,
+              "loadgen_cpu_pct": 36.07055729130918,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 11,
+              "clients": 5500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 550495.4459013112,
+              "rps": 338344.917,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.858,
+                "p90": 24.959,
+                "p95": 30.447,
+                "p99": 39.519,
+                "p999": 50.815,
+                "max": 71.423,
+                "mean": 6.262
+              },
+              "sut_cpu_pct": 97.81222918629715,
+              "sut_container_cpu_pct": 92.03717439459069,
+              "sut_mem_mb": 138.56221866666667,
+              "loadgen_cpu_pct": 34.11380208532006,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 12,
+              "clients": 6000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 600360.2161296778,
+              "rps": 367204.333,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.863,
+                "p90": 21.887,
+                "p95": 31.775,
+                "p99": 41.023,
+                "p999": 45.119,
+                "max": 51.103,
+                "mean": 6.346
+              },
+              "sut_cpu_pct": 97.86461458106857,
+              "sut_container_cpu_pct": 94.0531498374662,
+              "sut_mem_mb": 150.540288,
+              "loadgen_cpu_pct": 37.69565103948113,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 13,
+              "clients": 6500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 650325.1625812907,
+              "rps": 379482.0,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.868,
+                "p90": 26.191,
+                "p95": 41.343,
+                "p99": 52.351,
+                "p999": 63.135,
+                "max": 67.263,
+                "mean": 7.131
+              },
+              "sut_cpu_pct": 98.41677082578333,
+              "sut_container_cpu_pct": 96.16835031046224,
+              "sut_mem_mb": 162.71018666666666,
+              "loadgen_cpu_pct": 40.23923437297334,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 14,
+              "clients": 7000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 700700.7007007006,
+              "rps": 394694.583,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.98,
+                "p90": 28.751,
+                "p95": 49.247,
+                "p99": 59.007,
+                "p999": 68.031,
+                "max": 75.647,
+                "mean": 7.744
+              },
+              "sut_cpu_pct": 99.71871875226482,
+              "sut_container_cpu_pct": 98.49966068662395,
+              "sut_mem_mb": 174.7968,
+              "loadgen_cpu_pct": 38.64877603948127,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 15,
+              "clients": 7500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 750450.2701620973,
+              "rps": 399888.833,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 1.348,
+                "p90": 32.831,
+                "p95": 57.535,
+                "p99": 65.375,
+                "p999": 79.295,
+                "max": 83.519,
+                "mean": 8.754
+              },
+              "sut_cpu_pct": 99.8124999999997,
+              "sut_container_cpu_pct": 99.29567620392065,
+              "sut_mem_mb": 186.90730666666664,
+              "loadgen_cpu_pct": 37.89986458420748,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 16,
+              "clients": 8000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 800480.2881729038,
+              "rps": 390738.083,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 2.313,
+                "p90": 40.959,
+                "p95": 64.127,
+                "p99": 77.951,
+                "p999": 85.247,
+                "max": 102.975,
+                "mean": 10.525
+              },
+              "sut_cpu_pct": 95.90211488306579,
+              "sut_container_cpu_pct": 98.22954006542777,
+              "sut_mem_mb": 198.75430399999996,
+              "loadgen_cpu_pct": 36.38008332252518,
+              "meets_slo": true,
+              "loadgen_limited": false
+            }
+          ],
+          "validity": {
+            "ok": true,
+            "warnings": [
+              "cpu_throttled"
+            ],
+            "saturated": true,
+            "loadgen_cpu_pct_max": 40.63646873831708,
+            "throttled_s": 0.053593,
+            "telemetry_complete": true,
+            "conformance_passed": true,
+            "sut_restarts": 0,
+            "oom_killed": false
+          },
+          "response_sample": {
+            "body_bytes": 52,
+            "headers_bytes": 89,
+            "status": 200
+          }
+        },
+        {
+          "candidate": "zig-zzz",
+          "kpis": {
+            "peak_rps": 334307.583,
+            "max_rps_within_slo": 334307.583,
+            "error_rate": 8.940685258821662e-07,
+            "requests_total": 49213230.0,
+            "errors_total": 44.0,
+            "cpu_pct_at_slo": 99.58333333333299,
+            "cpu_pct_at_peak": 99.58333333333299,
+            "cpu_pct_max": 99.94627082844403,
+            "mem_mb_idle": 10.436608,
+            "mem_mb_at_slo": 160.96187733333332,
+            "mem_mb_max": 226.484224,
+            "rps_per_vcpu": 83576.89575,
+            "startup_ms": 548.414,
+            "peak_stage": 11,
+            "slo_stage": 11,
+            "latency_ms_at_slo": {
+              "p50": 1.029,
+              "p90": 20.767,
+              "p95": 30.335,
+              "p99": 42.943,
+              "p999": 52.095,
+              "max": 69.695,
+              "mean": 6.464
+            },
+            "latency_ms_at_peak": {
+              "p50": 1.029,
+              "p90": 20.767,
+              "p95": 30.335,
+              "p99": 42.943,
+              "p999": 52.095,
+              "max": 69.695,
+              "mean": 6.464
+            },
+            "usd_per_million_requests": 0.000164,
+            "usd_per_million_requests_spot": 9.8e-05
+          },
+          "spread": {
+            "max_rps_within_slo": {
+              "min": 334307.583,
+              "max": 334307.583
+            },
+            "peak_rps": {
+              "min": 334307.583,
+              "max": 334307.583
+            }
+          },
+          "trials": [
+            {
+              "trial": 1,
+              "kpis": {
+                "peak_rps": 334307.583,
+                "peak_stage": 11,
+                "max_rps_within_slo": 334307.583,
+                "slo_stage": 11,
+                "latency_ms_at_slo": {
+                  "p50": 1.029,
+                  "p90": 20.767,
+                  "p95": 30.335,
+                  "p99": 42.943,
+                  "p999": 52.095,
+                  "max": 69.695,
+                  "mean": 6.464
+                },
+                "latency_ms_at_peak": {
+                  "p50": 1.029,
+                  "p90": 20.767,
+                  "p95": 30.335,
+                  "p99": 42.943,
+                  "p999": 52.095,
+                  "max": 69.695,
+                  "mean": 6.464
+                },
+                "error_rate": 8.940685258821662e-07,
+                "requests_total": 49213230,
+                "errors_total": 44,
+                "cpu_pct_at_slo": 99.58333333333299,
+                "cpu_pct_at_peak": 99.58333333333299,
+                "cpu_pct_max": 99.94627082844403,
+                "mem_mb_idle": 10.436608,
+                "mem_mb_at_slo": 160.96187733333332,
+                "mem_mb_max": 226.484224,
+                "rps_per_vcpu": 83576.89575,
+                "startup_ms": 548.414,
+                "usd_per_million_requests": 0.000164,
+                "usd_per_million_requests_spot": 9.8e-05
+              },
+              "validity": {
+                "ok": true,
+                "warnings": [
+                  "cpu_throttled"
+                ],
+                "saturated": true,
+                "loadgen_cpu_pct_max": 32.924156304450136,
+                "throttled_s": 0.17751,
+                "telemetry_complete": true,
+                "conformance_passed": true,
+                "sut_restarts": 0,
+                "oom_killed": false
+              }
+            }
+          ],
+          "stages": [
+            {
+              "stage": 1,
+              "clients": 500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 49995.00049995001,
+              "rps": 46915.917,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.581,
+                "p90": 0.781,
+                "p95": 0.956,
+                "p99": 0.978,
+                "p999": 1.006,
+                "max": 3.289,
+                "mean": 0.656
+              },
+              "sut_cpu_pct": 17.813604200879734,
+              "sut_container_cpu_pct": 11.982416664916526,
+              "sut_mem_mb": 23.861930666666666,
+              "loadgen_cpu_pct": 4.795328138395997,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 2,
+              "clients": 1000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 100100.1001001001,
+              "rps": 93927.5,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.587,
+                "p90": 0.786,
+                "p95": 0.854,
+                "p99": 0.98,
+                "p999": 1.025,
+                "max": 3.399,
+                "mean": 0.655
+              },
+              "sut_cpu_pct": 36.48977085451269,
+              "sut_container_cpu_pct": 26.431606528993452,
+              "sut_mem_mb": 38.06208,
+              "loadgen_cpu_pct": 8.968791673580453,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 3,
+              "clients": 1500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 150165.18169986983,
+              "rps": 140717.75,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.609,
+                "p90": 0.807,
+                "p95": 0.952,
+                "p99": 0.998,
+                "p999": 1.103,
+                "max": 4.069,
+                "mean": 0.67
+              },
+              "sut_cpu_pct": 52.12884377688193,
+              "sut_container_cpu_pct": 41.4522885901091,
+              "sut_mem_mb": 51.981653333333334,
+              "loadgen_cpu_pct": 13.539484390989228,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 4,
+              "clients": 2000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 200180.16214593133,
+              "rps": 187057.333,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.664,
+                "p90": 0.883,
+                "p95": 0.975,
+                "p99": 1.113,
+                "p999": 1.762,
+                "max": 7.591,
+                "mean": 0.699
+              },
+              "sut_cpu_pct": 60.80629168947548,
+              "sut_container_cpu_pct": 56.04368932895238,
+              "sut_mem_mb": 65.99338666666667,
+              "loadgen_cpu_pct": 18.753088568026932,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 5,
+              "clients": 2500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 250400.64102564103,
+              "rps": 231040.583,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.761,
+                "p90": 1.221,
+                "p95": 1.455,
+                "p99": 2.311,
+                "p999": 4.279,
+                "max": 6.971,
+                "mean": 0.835
+              },
+              "sut_cpu_pct": 73.93202084799621,
+              "sut_container_cpu_pct": 70.9727721595059,
+              "sut_mem_mb": 80.15940266666667,
+              "loadgen_cpu_pct": 24.596416677037837,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 6,
+              "clients": 3000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 300360.43251902284,
+              "rps": 266072.833,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.813,
+                "p90": 2.819,
+                "p95": 3.565,
+                "p99": 5.155,
+                "p999": 8.239,
+                "max": 11.367,
+                "mean": 1.286
+              },
+              "sut_cpu_pct": 82.6827500065176,
+              "sut_container_cpu_pct": 81.94778769761726,
+              "sut_mem_mb": 93.81273599999999,
+              "loadgen_cpu_pct": 27.728869796420298,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 7,
+              "clients": 3500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 350560.89743589744,
+              "rps": 281823.0,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.952,
+                "p90": 6.315,
+                "p95": 7.667,
+                "p99": 10.383,
+                "p999": 16.527,
+                "max": 21.231,
+                "mean": 2.434
+              },
+              "sut_cpu_pct": 87.0336249967418,
+              "sut_container_cpu_pct": 86.74024161337486,
+              "sut_mem_mb": 107.71797333333332,
+              "loadgen_cpu_pct": 29.131604182223352,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 8,
+              "clients": 4000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 400400.4004004004,
+              "rps": 298480.083,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.867,
+                "p90": 9.639,
+                "p95": 10.591,
+                "p99": 12.383,
+                "p999": 14.951,
+                "max": 18.719,
+                "mean": 3.409
+              },
+              "sut_cpu_pct": 91.00365625570176,
+              "sut_container_cpu_pct": 90.59300794019502,
+              "sut_mem_mb": 120.91869866666667,
+              "loadgen_cpu_pct": 30.673484371975054,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 9,
+              "clients": 4500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 450495.54509960953,
+              "rps": 310220.75,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.86,
+                "p90": 14.487,
+                "p95": 15.655,
+                "p99": 17.487,
+                "p999": 19.375,
+                "max": 23.775,
+                "mean": 4.515
+              },
+              "sut_cpu_pct": 94.54696876058908,
+              "sut_container_cpu_pct": 93.9330061106914,
+              "sut_mem_mb": 134.86353066666666,
+              "loadgen_cpu_pct": 31.413447922716205,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 10,
+              "clients": 5000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 500650.84609992994,
+              "rps": 323836.333,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 0.884,
+                "p90": 19.791,
+                "p95": 21.871,
+                "p99": 24.895,
+                "p999": 29.599,
+                "max": 43.871,
+                "mean": 5.454
+              },
+              "sut_cpu_pct": 97.49963542073938,
+              "sut_container_cpu_pct": 96.89756134099372,
+              "sut_mem_mb": 148.48887466666667,
+              "loadgen_cpu_pct": 32.58168228777733,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 11,
+              "clients": 5500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 550660.7929515418,
+              "rps": 334307.583,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 1.029,
+                "p90": 20.767,
+                "p95": 30.335,
+                "p99": 42.943,
+                "p999": 52.095,
+                "max": 69.695,
+                "mean": 6.464
+              },
+              "sut_cpu_pct": 99.58333333333299,
+              "sut_container_cpu_pct": 99.10015415797831,
+              "sut_mem_mb": 160.96187733333332,
+              "loadgen_cpu_pct": 32.68364584197604,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 12,
+              "clients": 6000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 600420.2942059442,
+              "rps": 332313.917,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 2.213,
+                "p90": 22.287,
+                "p95": 35.359,
+                "p99": 45.791,
+                "p999": 55.231,
+                "max": 160.383,
+                "mean": 8.062
+              },
+              "sut_cpu_pct": 99.87025000651688,
+              "sut_container_cpu_pct": 99.42903632698972,
+              "sut_mem_mb": 174.17079466666667,
+              "loadgen_cpu_pct": 31.88249479296316,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 13,
+              "clients": 6500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 650455.3187231062,
+              "rps": 313657.333,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 3.829,
+                "p90": 32.799,
+                "p95": 46.975,
+                "p99": 53.663,
+                "p999": 62.303,
+                "max": 248.447,
+                "mean": 10.733
+              },
+              "sut_cpu_pct": 99.9395104174809,
+              "sut_container_cpu_pct": 99.6185374844013,
+              "sut_mem_mb": 186.0744533333333,
+              "loadgen_cpu_pct": 29.584052094568904,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 14,
+              "clients": 7000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 700420.2521512908,
+              "rps": 322205.333,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 4.819,
+                "p90": 32.047,
+                "p95": 44.447,
+                "p99": 54.367,
+                "p999": 60.703,
+                "max": 401.663,
+                "mean": 11.73
+              },
+              "sut_cpu_pct": 99.94627082844403,
+              "sut_container_cpu_pct": 99.65947235635777,
+              "sut_mem_mb": 199.83496533333334,
+              "loadgen_cpu_pct": 30.270833333333695,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 15,
+              "clients": 7500,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 750450.2701620973,
+              "rps": 301490.667,
+              "error_rate": 0.0,
+              "errors": {
+                "timeout": 0,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 6.483,
+                "p90": 42.847,
+                "p95": 58.367,
+                "p99": 67.071,
+                "p999": 72.191,
+                "max": 742.911,
+                "mean": 14.883
+              },
+              "sut_cpu_pct": 99.92671875407335,
+              "sut_container_cpu_pct": 99.6454494792431,
+              "sut_mem_mb": 211.67377066666668,
+              "loadgen_cpu_pct": 29.416390633210792,
+              "meets_slo": true,
+              "loadgen_limited": false
+            },
+            {
+              "stage": 16,
+              "clients": 8000,
+              "duration_s": 15.0,
+              "measured_s": 12.0,
+              "offered_rps": 800400.2001000501,
+              "rps": 317031.917,
+              "error_rate": 1.2e-05,
+              "errors": {
+                "timeout": 44,
+                "connect": 0,
+                "http_4xx": 0,
+                "http_5xx": 0,
+                "other": 0
+              },
+              "latency_ms": {
+                "p50": 7.183,
+                "p90": 44.223,
+                "p95": 54.879,
+                "p99": 61.599,
+                "p999": 70.783,
+                "max": 997.887,
+                "mean": 15.285
+              },
+              "sut_cpu_pct": 96.28832267473133,
+              "sut_container_cpu_pct": 97.38151174311936,
+              "sut_mem_mb": 225.554432,
+              "loadgen_cpu_pct": 30.018255158638024,
+              "meets_slo": true,
+              "loadgen_limited": false
+            }
+          ],
+          "validity": {
+            "ok": true,
+            "warnings": [
+              "cpu_throttled"
+            ],
+            "saturated": true,
+            "loadgen_cpu_pct_max": 32.924156304450136,
+            "throttled_s": 0.17751,
+            "telemetry_complete": true,
+            "conformance_passed": true,
+            "sut_restarts": 0,
+            "oom_killed": false
+          },
+          "response_sample": {
+            "body_bytes": 52,
+            "headers_bytes": 89,
+            "status": 200
+          }
+        }
+      ],
+      "verdict": {
+        "metric": "max_rps_within_slo",
+        "leader": "rust-actix",
+        "margin_pct": 19.62,
+        "conclusive": true,
+        "note": "rust-actix leads zig-zzz by 19.6% (>= 10% threshold; 1 trial measures no run-to-run variation)."
+      }
+    }
+  ],
+  "validity": {
+    "ok": true,
+    "warnings": [
+      "cpu_throttled"
+    ]
+  }
+}

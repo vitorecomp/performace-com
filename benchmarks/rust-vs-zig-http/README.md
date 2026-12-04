@@ -9,8 +9,33 @@ Full design, pinned versions, parity matrix, and build log: [specs/rust-vs-zig-h
 ## Results
 
 <!-- perfbench:begin results -->
-> **No registered cloud benchmark runs exist yet for `rust-vs-zig-http`.**
-> Local smoke runs are never published as results. See [`specs/rust-vs-zig-http.md`](../../specs/rust-vs-zig-http.md) for the design and verification status.
+Latest registered run: [`20261204-053047-06c7d62`](results/20261204-053047-06c7d62/report.md) · `gcp` `us-central1` (`spot`) · `1` trial (single trial — measures no run-to-run variation)
+
+### Plaintext
+
+**Conclusive:** **Rust · Actix Web** was faster by **18.4%** on `max_rps_within_slo` (rust-actix leads zig-zzz by 18.4% (>= 10% threshold; 1 trial measures no run-to-run variation).).
+
+| Candidate | Max RPS (SLO) | Peak RPS | p99 (SLO) | Error Rate | CPU (SLO) | Mem Max |
+| --- | --- | --- | --- | --- | --- | --- |
+| Rust · Actix Web | 413,800 | 413,800 | 61.57 ms | 0.000% | 96.4% | 198.9 MB |
+| Zig · zzz | 349,436 | 349,436 | 46.17 ms | 0.000% | 100.0% | 190.9 MB |
+
+![Plaintext RPS](results/20261204-053047-06c7d62/charts/plaintext-rps.svg)
+
+![Plaintext Latency](results/20261204-053047-06c7d62/charts/plaintext-latency.svg)
+
+### JSON
+
+**Conclusive:** **Rust · Actix Web** was faster by **19.6%** on `max_rps_within_slo` (rust-actix leads zig-zzz by 19.6% (>= 10% threshold; 1 trial measures no run-to-run variation).).
+
+| Candidate | Max RPS (SLO) | Peak RPS | p99 (SLO) | Error Rate | CPU (SLO) | Mem Max |
+| --- | --- | --- | --- | --- | --- | --- |
+| Rust · Actix Web | 399,889 | 399,889 | 65.38 ms | 0.000% | 99.8% | 198.8 MB |
+| Zig · zzz | 334,308 | 334,308 | 42.94 ms | 0.000% | 99.6% | 226.5 MB |
+
+![JSON RPS](results/20261204-053047-06c7d62/charts/json-rps.svg)
+
+![JSON Latency](results/20261204-053047-06c7d62/charts/json-latency.svg)
 <!-- perfbench:end results -->
 
 ## How to run
