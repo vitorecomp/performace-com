@@ -1,0 +1,20 @@
+# SYNTHETIC FIXTURE MANIFEST — empty state (no runs)
+schema_version: 1
+slug: synthetic-db-queue
+title: "[SYNTHETIC] Key-Value Queue Throughput (No Runs)"
+summary: "Synthetic empty-state benchmark with no registered runs yet."
+question: "[SYNTHETIC] Empty-state fixture verifying catalog and benchmark pages before any run exists."
+tags: [synthetic, empty-state, fixture]
+topology:
+  kind: vm-pair
+  arch: amd64
+  hosts:
+    sut: {machine_type: c4-standard-4}
+    loadgen: {machine_type: c4-standard-16}
+candidates:
+  - name: synth-pg
+    display_name: "Synth Store A"
+    color: "#2563eb"
+  - name: synth-valkey
+    display_name: "Synth Store B"
+    color: "#c81e1e"

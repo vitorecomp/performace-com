@@ -1,0 +1,186 @@
+{
+  "schema_version": 1,
+  "benchmarks": [
+    {
+      "slug": "synthetic-db-queue",
+      "title": "[SYNTHETIC] Key-Value Queue Throughput (No Runs)",
+      "summary": "Synthetic empty-state benchmark with no registered runs yet.",
+      "question": "[SYNTHETIC] Empty-state fixture verifying catalog and benchmark pages before any run exists.",
+      "tags": [
+        "synthetic",
+        "empty-state",
+        "fixture"
+      ],
+      "path": "benchmarks/synthetic-db-queue",
+      "spec": "specs/synthetic-db-queue.md",
+      "candidates": [
+        {
+          "name": "synth-pg",
+          "display_name": "Synth Store A",
+          "color": "#2563eb"
+        },
+        {
+          "name": "synth-valkey",
+          "display_name": "Synth Store B",
+          "color": "#c81e1e"
+        }
+      ],
+      "latest_run": null,
+      "runs": []
+    },
+    {
+      "slug": "synthetic-http-bench",
+      "title": "[SYNTHETIC] HTTP Echo & JSON Server Comparison",
+      "summary": "Synthetic fixture comparing two HTTP server candidates across plaintext and JSON workloads.",
+      "question": "[SYNTHETIC] Which synthetic HTTP candidate sustains higher closed-loop RPS within a 100 ms p99 SLO?",
+      "tags": [
+        "synthetic",
+        "http",
+        "fixture"
+      ],
+      "path": "benchmarks/synthetic-http-bench",
+      "spec": "specs/synthetic-http-bench.md",
+      "candidates": [
+        {
+          "name": "synth-alpha",
+          "display_name": "Synth Alpha (Ref)",
+          "color": "#0d7674"
+        },
+        {
+          "name": "synth-beta",
+          "display_name": "Synth Beta (Alt)",
+          "color": "#d97706"
+        }
+      ],
+      "latest_run": "20261203-140000-3333333",
+      "runs": [
+        {
+          "run_id": "20261203-140000-3333333",
+          "started_at": "2026-12-03T14:00:00Z",
+          "path": "benchmarks/synthetic-http-bench/results/20261203-140000-3333333",
+          "environment": {
+            "provider": "gcp",
+            "region": "us-central1",
+            "zone": "us-central1-a",
+            "provisioning": "spot",
+            "sut_machine_type": "c4-standard-4",
+            "loadgen_machine_type": "c4-standard-16"
+          },
+          "trials": 3,
+          "valid": true,
+          "warnings": 1,
+          "headline": [
+            {
+              "scenario": "plaintext",
+              "title": "Plaintext (Synthetic)",
+              "metric": "max_rps_within_slo",
+              "values": {
+                "synth-alpha": 62000.0,
+                "synth-beta": 74500.0
+              },
+              "leader": "synth-beta",
+              "margin_pct": 20.2,
+              "conclusive": true
+            },
+            {
+              "scenario": "json",
+              "title": "JSON Serialization (Synthetic)",
+              "metric": "max_rps_within_slo",
+              "values": {
+                "synth-alpha": 44000.0,
+                "synth-beta": 45800.0
+              },
+              "leader": null,
+              "margin_pct": 4.1,
+              "conclusive": false
+            }
+          ]
+        },
+        {
+          "run_id": "20261202-120000-2222222",
+          "started_at": "2026-12-02T12:00:00Z",
+          "path": "benchmarks/synthetic-http-bench/results/20261202-120000-2222222",
+          "environment": {
+            "provider": "gcp",
+            "region": "us-central1",
+            "zone": "us-central1-a",
+            "provisioning": "spot",
+            "sut_machine_type": "c4-standard-4",
+            "loadgen_machine_type": "c4-standard-16"
+          },
+          "trials": 1,
+          "valid": true,
+          "warnings": 0,
+          "headline": [
+            {
+              "scenario": "plaintext",
+              "title": "Plaintext (Synthetic)",
+              "metric": "max_rps_within_slo",
+              "values": {
+                "synth-alpha": 59000.0,
+                "synth-beta": 71000.0
+              },
+              "leader": "synth-beta",
+              "margin_pct": 20.3,
+              "conclusive": true
+            },
+            {
+              "scenario": "json",
+              "title": "JSON Serialization (Synthetic)",
+              "metric": "max_rps_within_slo",
+              "values": {
+                "synth-alpha": 41000.0,
+                "synth-beta": 49000.0
+              },
+              "leader": "synth-beta",
+              "margin_pct": 19.5,
+              "conclusive": true
+            }
+          ]
+        },
+        {
+          "run_id": "20261201-090000-1111111",
+          "started_at": "2026-12-01T09:00:00Z",
+          "path": "benchmarks/synthetic-http-bench/results/20261201-090000-1111111",
+          "environment": {
+            "provider": "gcp",
+            "region": "us-central1",
+            "zone": "us-central1-a",
+            "provisioning": "spot",
+            "sut_machine_type": "c4-standard-4",
+            "loadgen_machine_type": "c4-standard-16"
+          },
+          "trials": 1,
+          "valid": false,
+          "warnings": 2,
+          "headline": [
+            {
+              "scenario": "plaintext",
+              "title": "Plaintext (Synthetic)",
+              "metric": "max_rps_within_slo",
+              "values": {
+                "synth-alpha": 55000.0,
+                "synth-beta": 67000.0
+              },
+              "leader": "synth-beta",
+              "margin_pct": 21.8,
+              "conclusive": true
+            },
+            {
+              "scenario": "json",
+              "title": "JSON Serialization (Synthetic)",
+              "metric": "max_rps_within_slo",
+              "values": {
+                "synth-alpha": 37830.0,
+                "synth-beta": 39285.0
+              },
+              "leader": null,
+              "margin_pct": 3.8,
+              "conclusive": false
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

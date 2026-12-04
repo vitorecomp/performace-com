@@ -1,0 +1,20 @@
+# SYNTHETIC FIXTURE MANIFEST — never real benchmark data
+schema_version: 1
+slug: synthetic-http-bench
+title: "[SYNTHETIC] HTTP Echo & JSON Server Comparison"
+summary: "Synthetic fixture comparing two HTTP server candidates across plaintext and JSON workloads."
+question: "[SYNTHETIC] Which synthetic HTTP candidate sustains higher closed-loop RPS within a 100 ms p99 SLO?"
+tags: [synthetic, http, fixture]
+topology:
+  kind: vm-pair
+  arch: amd64
+  hosts:
+    sut: {machine_type: c4-standard-4}
+    loadgen: {machine_type: c4-standard-16}
+candidates:
+  - name: synth-alpha
+    display_name: "Synth Alpha (Ref)"
+    color: "#0d7674"
+  - name: synth-beta
+    display_name: "Synth Beta (Alt)"
+    color: "#d97706"
