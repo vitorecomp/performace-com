@@ -66,6 +66,30 @@ def _compute_idle_mem_mb(
     return (sum(samples) / len(samples)) / MB_BYTES
 
 
+def _is_saturated(
+    eligible_stages: list[dict[str, Any]],
+    slo_stage_obj: dict[str, Any] | None,
+) -> bool:
+    """Evaluate saturation over non-loadgen-limited stages E per contract section 10."""
+    if not eligible_stages:
+        return False
+    last = eligible_stages[-1]
+    if slo_stage_obj is None or int(slo_stage_obj["stage"]) != int(last["stage"]):
+        return True
+    if any(
+        st["sut_cpu_pct"] is not None and st["sut_cpu_pct"] >= 95.0
+        for st in eligible_stages
+    ):
+        return True
+    cutoff = 0.8 * last["clients"]
+    refs = [st for st in eligible_stages[:-1] if st["clients"] <= cutoff]
+    if refs:
+        ref = refs[-1]
+        if last["rps"] < 1.05 * ref["rps"]:
+            return True
+    return False
+
+
 def build_unit(
     unit_meta: dict[str, Any],
     driver_summary: dict[str, Any],
@@ -311,16 +335,7 @@ def build_unit(
         "startup_ms": float(startup_ms) if startup_ms is not None else None,
     }
 
-    saturated = any(
-        (not st["meets_slo"])
-        or (
-            st["offered_rps"] is not None
-            and st["offered_rps"] > 0
-            and st["rps"] < 0.90 * st["offered_rps"]
-        )
-        or (st["sut_cpu_pct"] is not None and st["sut_cpu_pct"] >= 95.0)
-        for st in stages_out
-    )
+    saturated = _is_saturated(eligible_stages, slo_stage_obj)
 
     loadgen_cpu_pct_max = max_non_null(series_lg_cpu)
     if len(throt_unwrapped) >= 2:
