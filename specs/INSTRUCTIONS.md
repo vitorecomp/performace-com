@@ -6,9 +6,9 @@ A benchmark owns **only** `benchmarks/<slug>/` and `specs/<slug>.md`. If two ben
 
 ---
 
-## Step 1: Write the spec first
+## Step 1: Decide the design first
 
-Before writing candidate code, design the benchmark in `specs/<slug>.md` using the ten required `##` headings from `specs/TEMPLATE.md` in exact order:
+Before creating files or writing candidate code, choose a slug matching `^[a-z0-9]+(-[a-z0-9]+)*$` (lowercase letters, digits, hyphens; for example `rust-vs-zig-http`) and decide the answers to the ten required `##` sections of `specs/TEMPLATE.md` in exact order:
 
 1. `Question` — What question are you answering? What is out of scope?
 2. `Candidates` — Which implementations, exact pinned versions, and build flags?
@@ -21,11 +21,11 @@ Before writing candidate code, design the benchmark in `specs/<slug>.md` using t
 9. `Known limits` — Caveats of the load model, workload, and setup.
 10. `Runs` — State clearly that no GCP run has been recorded yet.
 
-Choose a slug matching `^[a-z0-9]+(-[a-z0-9]+)*$` (lowercase letters, digits, hyphens; for example `rust-vs-zig-http`).
+Do not create `specs/<slug>.md` by hand first: `./bench new <slug>` creates both `benchmarks/<slug>/` and `specs/<slug>.md` and refuses to overwrite either if it already exists.
 
 ---
 
-## Step 2: Scaffold with `./bench new <slug>`
+## Step 2: Scaffold with `./bench new <slug>` and write the spec
 
 Generate the initial directory layout and spec file:
 
@@ -40,7 +40,7 @@ This creates:
 - `benchmarks/<slug>/sut/cand-a/` and `benchmarks/<slug>/sut/cand-b/` (placeholder `Dockerfile` and `server.py`)
 - `specs/<slug>.md` (initialized from `specs/TEMPLATE.md`)
 
-Replace the placeholder `cand-a` / `cand-b` directories with your real candidate names (also matching `^[a-z0-9]+(-[a-z0-9]+)*$`), and update `specs/<slug>.md` immediately with your design from Step 1.
+Write your answers from Step 1 into the generated `specs/<slug>.md` before writing candidate code, keeping all ten `##` headings in exact order, and replace the placeholder `cand-a` / `cand-b` directories with your real candidate names (also matching `^[a-z0-9]+(-[a-z0-9]+)*$`).
 
 ---
 
