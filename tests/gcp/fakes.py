@@ -66,6 +66,9 @@ class FakeCloudClient:
     deleted_calls: list[tuple[str, ...]] = field(default_factory=list)
     fail_delete_names: set[str] = field(default_factory=set)
     mutating_calls: list[str] = field(default_factory=list)
+    serial_outputs: dict[str, str] = field(default_factory=dict)
+    serial_calls: list[tuple[str, str, int]] = field(default_factory=list)
+    fail_serial_names: set[str] = field(default_factory=set)
 
     def which(self, tool: str) -> str | None:
         return f"/usr/bin/{tool}" if tool in self.tools else None
@@ -166,4 +169,7 @@ class FakeCloudClient:
     def get_serial_port_output(
         self, project_id: str, zone: str, name: str, *, port: int = 1
     ) -> str:
-        return ""
+        self.serial_calls.append((zone, name, port))
+        if name in self.fail_serial_names:
+            raise RuntimeError(f"Simulated serial failure for {name}")
+        return self.serial_outputs.get(name, "")

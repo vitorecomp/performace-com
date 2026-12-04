@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +10,7 @@ from typing import Any
 from helpers.common.bus import Bus
 from helpers.common.errors import BenchError
 from helpers.common.jsonio import read_jsonl, write_json
+from helpers.runner.schema_utils import import_feature_module
 
 
 @dataclass(frozen=True)
@@ -25,14 +25,15 @@ class CollectedRun:
 
 
 def _load_build_unit() -> Callable[..., dict[str, Any]]:
+    mod = import_feature_module(
+        "helpers.telemetry.export",
+        "collect",
+        missing_self_hint="Ensure helpers/telemetry is integrated before collecting results.",
+    )
     try:
-        mod = importlib.import_module("helpers.telemetry.export")
         return getattr(mod, "build_unit")
-    except (ImportError, AttributeError) as exc:
-        raise BenchError(
-            "helpers.telemetry.export.build_unit is not available.",
-            hint="Ensure helpers/telemetry is integrated before collecting results.",
-        ) from exc
+    except AttributeError as exc:
+        raise BenchError(f"Missing build_unit in 'helpers.telemetry.export': {exc}.") from exc
 
 
 def collect_from_bus(

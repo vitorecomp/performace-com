@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -10,7 +9,7 @@ from typing import Any
 from helpers.common.errors import BenchError
 from helpers.common.jsonio import atomic_write_text, read_json, write_json
 from helpers.runner.collect import CollectedRun, collect_from_bus
-from helpers.runner.schema_utils import find_latest_pricing, lookup_hourly_price
+from helpers.runner.schema_utils import find_latest_pricing, import_feature_module, lookup_hourly_price
 
 __all__ = [
     "CollectedRun",
@@ -404,11 +403,8 @@ def render_run_reports_to_dir(
     timeseries: Mapping[str, Any],
 ) -> None:
     """Render report.md and charts/*.svg into out_dir (for local runs under .bench_work/)."""
-    try:
-        charts_mod = importlib.import_module("helpers.reporting.charts_svg")
-        md_mod = importlib.import_module("helpers.reporting.markdown")
-    except ImportError as exc:
-        raise BenchError("helpers.reporting is required to render run reports.") from exc
+    charts_mod = import_feature_module("helpers.reporting.charts_svg", "report")
+    md_mod = import_feature_module("helpers.reporting.markdown", "report")
     atomic_write_text(out_dir / "report.md", md_mod.render_run_report(summary))
     charts_dir = out_dir / "charts"
     for scen in summary.get("scenarios", []):
@@ -497,10 +493,7 @@ def register(
     write_json(run_dir / "timeseries.json", timeseries, compact=True, sort_keys=False)
 
     if refresh_reports:
-        try:
-            derive_mod = importlib.import_module("helpers.reporting.derive")
-            derive_mod.refresh(repo_root, check=False, slug=slug, run_id=run_id)
-        except ImportError as exc:
-            raise BenchError("helpers.reporting.derive is required to update derived reports/index.") from exc
+        derive_mod = import_feature_module("helpers.reporting.derive", "register")
+        derive_mod.refresh(repo_root, check=False, slug=slug, run_id=run_id)
 
     return run_dir

@@ -133,18 +133,25 @@ def test_terraform_security_and_contract_invariants() -> None:
                     r"^\s*default\s*=", m.group(1), re.M
                 ), f"{var_file} must not set default for {var_name}"
 
-    # Storage: least-privilege bucket IAM only, 2-day lifecycle, public access prevention
+    # Storage: least-privilege bucket IAM only, 2-day lifecycle, public access prevention, IAM wait
     storage_tf = (INFRA_DIR / "storage" / "main.tf").read_text(encoding="utf-8")
     assert "google_storage_bucket_iam_member" in storage_tf
     assert 'public_access_prevention    = "enforced"' in storage_tf
     assert "uniform_bucket_level_access = true" in storage_tf
     assert 'account_id   = "pb-${var.run_id}"' in storage_tf
     assert 'description  = "perfbench run ${var.run_id}' in storage_tf
+    assert 'resource "time_sleep" "wait_iam_propagation"' in storage_tf
+    storage_out_tf = (INFRA_DIR / "storage" / "outputs.tf").read_text(encoding="utf-8")
+    assert "time_sleep.wait_iam_propagation" in storage_out_tf
 
-    # Both roots: lock file committed, OS Login, Shielded VM, GVNIC, max_run_duration, DELETE
+    # Both roots: lock file committed (google + time), OS Login, Shielded VM, GVNIC, max_run_duration, DELETE
     for root_name in ("vm-pair", "vm-tier"):
         root_dir = INFRA_DIR / root_name
-        assert (root_dir / ".terraform.lock.hcl").is_file()
+        lock_file = root_dir / ".terraform.lock.hcl"
+        assert lock_file.is_file()
+        lock_text = lock_file.read_text(encoding="utf-8")
+        assert 'provider "registry.terraform.io/hashicorp/google"' in lock_text
+        assert 'provider "registry.terraform.io/hashicorp/time"' in lock_text
         main_tf = (root_dir / "main.tf").read_text(encoding="utf-8")
         assert 'enable-oslogin         = "TRUE"' in main_tf
         assert 'nic_type   = "GVNIC"' in main_tf

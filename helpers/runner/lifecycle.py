@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import logging
 import signal
 import sys
@@ -34,7 +33,7 @@ from helpers.runner.provider import (
     SuperviseResult,
 )
 from helpers.runner.results import collect_from_bus, finalize_run_outputs, register
-from helpers.runner.schema_utils import open_runner_bus
+from helpers.runner.schema_utils import import_feature_module, open_runner_bus
 from helpers.runner.validate import run_validate
 
 
@@ -78,13 +77,17 @@ def _utc_now() -> str:
 
 def load_gcp_provider() -> Provider:
     """Dynamically load GcpProvider from helpers.runner.gcp."""
+    mod = import_feature_module(
+        "helpers.runner.gcp",
+        "gcp",
+        missing_self_hint="Use --local or ensure helpers/runner/gcp is present.",
+    )
     try:
-        mod = importlib.import_module("helpers.runner.gcp")
         cls = getattr(mod, "GcpProvider")
-    except (ImportError, AttributeError) as exc:
+    except AttributeError as exc:
         raise BenchError(
-            "GCP provider (helpers.runner.gcp.GcpProvider) is not available.",
-            hint="Use --local or ensure helpers/runner/gcp is present.",
+            f"Missing GcpProvider in 'helpers.runner.gcp': {exc}.",
+            hint="Use --local or ensure helpers/runner/gcp defines GcpProvider.",
         ) from exc
     return cls()
 
@@ -522,11 +525,8 @@ def execute_run(
         return destroy_rc
 
     if do_report and not do_run and not do_infra:
-        try:
-            derive_mod = importlib.import_module("helpers.reporting.derive")
-            derive_mod.refresh(repo_root, check=False, slug=opts.slug)
-        except ImportError as exc:
-            raise BenchError("helpers.reporting.derive is required for --report.") from exc
+        derive_mod = import_feature_module("helpers.reporting.derive", "report")
+        derive_mod.refresh(repo_root, check=False, slug=opts.slug)
         return 0
 
     if do_run and collected is not None and sup_res is not None:

@@ -527,3 +527,206 @@ def test_build_unit_all_warnings_and_think_time_zero() -> None:
     assert unit["validity"]["ok"] is False
     warnings = set(unit["validity"]["warnings"])
     assert {"errors_above_slo", "cpu_throttled", "sut_restarted", "oom_killed"} <= warnings
+
+
+def _multi_stage_unit(
+    stage_specs: list[tuple[int, float, float, float, float]],
+    *,
+    think_time_ms: int = 10,
+    p99_ms: float = 100.0,
+) -> dict:
+    """Build a unit from (clients, rps, p99, sut_cpu_pct, lg_cpu_pct) per 2s stage."""
+    ts_points = [98.0]
+    sut_user_cum = [0.0]
+    sut_idle_cum = [0.0]
+    lg_user_cum = [0.0]
+    lg_idle_cum = [0.0]
+    intervals = []
+    stages = []
+
+    t_cur = 100.0
+    t_rel = 0.0
+    for idx, (clients, rps, p99, sut_pct, lg_pct) in enumerate(stage_specs, start=1):
+        dt = 2.0
+        ts_points.append(t_cur)
+        if idx == 1:
+            # First point at t=100
+            sut_user_cum.append(0.0)
+            sut_idle_cum.append(0.0)
+            lg_user_cum.append(0.0)
+            lg_idle_cum.append(0.0)
+        ts_points_next = t_cur + dt
+        sut_u_rate = (sut_pct / 100.0) * 4.0
+        lg_u_rate = (lg_pct / 100.0) * 16.0
+        sut_user_cum.append(sut_user_cum[-1] + sut_u_rate * dt)
+        sut_idle_cum.append(sut_idle_cum[-1] + (4.0 - sut_u_rate) * dt)
+        lg_user_cum.append(lg_user_cum[-1] + lg_u_rate * dt)
+        lg_idle_cum.append(lg_idle_cum[-1] + (16.0 - lg_u_rate) * dt)
+
+        intervals.append(
+            _make_interval(t_rel, t_rel + dt, t_cur, idx, "hold", clients, rps, p99=p99)
+        )
+        stages.append({
+            "stage": idx,
+            "clients": clients,
+            "duration_s": 2,
+            "measured_s": 2.0,
+            "requests": int(rps * dt),
+            "ok": int(rps * dt),
+            "errors": {},
+            "error_rate": 0.0,
+            "rps": rps,
+            "latency_ms": {"p50": p99 * 0.5, "p99": p99},
+        })
+        t_cur = ts_points_next
+        t_rel += dt
+
+    # Ensure ts_points matches cumulative arrays (remove duplicate t=100)
+    ts_points = [98.0, 100.0] + [100.0 + 2.0 * i for i in range(1, len(stage_specs) + 1)]
+    sut_user_cum = [0.0] + sut_user_cum[1:]
+    sut_idle_cum = [0.0] + sut_idle_cum[1:]
+    lg_user_cum = [0.0] + lg_user_cum[1:]
+    lg_idle_cum = [0.0] + lg_idle_cum[1:]
+
+    host_raw = _linear_host_raw(ts_points)
+    host_raw["sut"]["cpu_seconds"]["user"] = sut_user_cum
+    host_raw["sut"]["cpu_seconds"]["system"] = [0.0 for _ in ts_points]
+    host_raw["sut"]["cpu_seconds"]["softirq"] = [0.0 for _ in ts_points]
+    host_raw["sut"]["cpu_seconds"]["irq"] = [0.0 for _ in ts_points]
+    host_raw["sut"]["cpu_seconds"]["iowait"] = [0.0 for _ in ts_points]
+    host_raw["sut"]["cpu_seconds"]["idle"] = sut_idle_cum
+    host_raw["loadgen"]["cpu_seconds"]["user"] = lg_user_cum
+    host_raw["loadgen"]["cpu_seconds"]["idle"] = lg_idle_cum
+
+    return build_unit(
+        _base_meta(),
+        {"load_started_ts": 100.0, "stages": stages},
+        intervals,
+        host_raw,
+        _base_scenario(think_time_ms=think_time_ms, p99_ms=p99_ms),
+        sut_vcpus=4,
+        strict=True,
+    )
+
+
+def test_saturated_linear_growth_constant_40ms_latency_not_saturated() -> None:
+    # Closed-loop: think_time=10 ms, constant 40 ms latency => rps = clients / 0.05 = 20 * clients
+    # (only 20% of offered_rps = 100 * clients, which used to trip <90% offered_rps!)
+    unit = _multi_stage_unit([
+        (500, 10_000.0, 40.0, 15.0, 10.0),
+        (1000, 20_000.0, 40.0, 30.0, 15.0),
+        (1500, 30_000.0, 40.0, 45.0, 20.0),
+        (2000, 40_000.0, 40.0, 60.0, 25.0),
+    ])
+    assert unit["validity"]["saturated"] is False
+    assert "not_saturated" in unit["validity"]["warnings"]
+
+
+def test_saturated_branch_1_slo_peak_not_last_stage_of_e() -> None:
+    # All stages meet SLO, but RPS dipped at the last eligible stage (so slo_stage != last of E)
+    unit_dip = _multi_stage_unit([
+        (500, 20_000.0, 10.0, 40.0, 10.0),
+        (1000, 40_000.0, 20.0, 70.0, 20.0),
+        (1500, 38_000.0, 30.0, 80.0, 25.0),  # meets SLO, lower RPS than stage 2
+    ])
+    assert unit_dip["kpis"]["slo_stage"] == 2
+    assert unit_dip["validity"]["saturated"] is True
+
+    # If the final stage is loadgen_limited, E excludes it; last of E is stage 2 (peak SLO) => NOT saturated
+    unit_lg_tail = _multi_stage_unit([
+        (500, 20_000.0, 10.0, 30.0, 10.0),
+        (1000, 40_000.0, 20.0, 50.0, 20.0),
+        (2000, 35_000.0, 120.0, 45.0, 85.0),  # excluded from E (loadgen > 75%)
+    ])
+    assert unit_lg_tail["validity"]["saturated"] is False
+
+
+def test_saturated_branch_2_sut_cpu_at_or_above_95() -> None:
+    # Meets SLO, linear RPS growth, no plateau, but SUT CPU >= 95% in E
+    unit = _multi_stage_unit([
+        (500, 20_000.0, 10.0, 50.0, 10.0),
+        (1000, 40_000.0, 15.0, 95.0, 20.0),
+    ])
+    assert unit["validity"]["saturated"] is True
+
+
+def test_saturated_branch_3_throughput_plateau_uses_latest_ref() -> None:
+    # last clients = 2000 -> 0.8 * 2000 = 1600 -> latest ref in E[:-1] with clients <= 1600 is stage 3 (1500)
+    # rps(stage 4) = 51_000 < 1.05 * 50_000 (52_500) => plateau => saturated!
+    unit_plateau = _multi_stage_unit([
+        (500, 20_000.0, 10.0, 30.0, 10.0),
+        (1000, 40_000.0, 15.0, 55.0, 15.0),
+        (1500, 50_000.0, 20.0, 75.0, 20.0),
+        (2000, 51_000.0, 25.0, 85.0, 25.0),
+    ])
+    assert unit_plateau["validity"]["saturated"] is True
+
+    # Growth >= 5% over ref (53_000 >= 1.05 * 50_000 = 52_500) => NOT saturated
+    unit_growing = _multi_stage_unit([
+        (500, 20_000.0, 10.0, 30.0, 10.0),
+        (1000, 40_000.0, 15.0, 55.0, 15.0),
+        (1500, 50_000.0, 20.0, 75.0, 20.0),
+        (2000, 53_000.0, 25.0, 85.0, 25.0),
+    ])
+    assert unit_growing["validity"]["saturated"] is False
+
+
+def test_saturated_empty_e_is_false() -> None:
+    unit = _multi_stage_unit([
+        (500, 20_000.0, 10.0, 30.0, 80.0),
+        (1000, 25_000.0, 20.0, 40.0, 90.0),
+    ])
+    assert unit["validity"]["saturated"] is False
+    assert "not_saturated" in unit["validity"]["warnings"]
+
+
+def test_offered_rps_prefers_think_time_ms_actual_with_fallback() -> None:
+    ts_points = [98.0, 100.0, 102.0, 104.0, 106.0]
+    host_raw = _linear_host_raw(ts_points)
+    intervals = [
+        _make_interval(0.0, 2.0, 100.0, 1, "hold", 500, 25_000.0, p99=10.0),
+        _make_interval(2.0, 4.0, 102.0, 2, "hold", 1000, 40_000.0, p99=15.0),
+    ]
+    driver_summary = {
+        "load_started_ts": 100.0,
+        "stages": [
+            {
+                "stage": 1,
+                "clients": 500,
+                "duration_s": 2,
+                "measured_s": 2.0,
+                "requests": 50_000,
+                "ok": 50_000,
+                "errors": {},
+                "error_rate": 0.0,
+                "rps": 25_000.0,
+                "think_time_ms_actual": 12.5,
+                "latency_ms": {"p99": 10.0},
+            },
+            {
+                "stage": 2,
+                "clients": 1000,
+                "duration_s": 2,
+                "measured_s": 2.0,
+                "requests": 80_000,
+                "ok": 80_000,
+                "errors": {},
+                "error_rate": 0.0,
+                "rps": 40_000.0,
+                "latency_ms": {"p99": 15.0},
+            },
+        ],
+    }
+    unit = build_unit(
+        _base_meta(),
+        driver_summary,
+        intervals,
+        host_raw,
+        _base_scenario(think_time_ms=10),
+        sut_vcpus=4,
+        strict=True,
+    )
+    # Stage 1 uses think_time_ms_actual = 12.5 ms -> 500 / 0.0125 = 40_000.0
+    assert unit["stages"][0]["offered_rps"] == pytest.approx(40_000.0)
+    # Stage 2 falls back to scenario think_time_ms = 10 ms -> 1000 / 0.01 = 100_000.0
+    assert unit["stages"][1]["offered_rps"] == pytest.approx(100_000.0)

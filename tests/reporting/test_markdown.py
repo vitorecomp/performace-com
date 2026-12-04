@@ -94,6 +94,29 @@ def test_scoped_warnings_name_scenario_and_candidate() -> None:
     assert "**Plaintext (Candidate B)** — `not_saturated`:" in md
 
 
+def test_local_smoke_report_opens_with_disclaimer() -> None:
+    summary = _minimal_summary(trials=1, conclusive=False, leader=None)
+    summary["profile"] = "smoke"
+    summary["environment"]["provider"] = "local"
+    md = render_run_report(summary)
+    lines = md.splitlines()
+    assert lines[0].startswith("# Demo Benchmark")
+    assert "local smoke run" in lines[2].lower()
+    assert "say nothing about the candidates" in lines[2].lower()
+
+
+def test_verdict_text_does_not_repeat_inconclusive_or_single_trial() -> None:
+    summary = _minimal_summary(trials=1, conclusive=False, leader=None)
+    summary["scenarios"][0]["verdict"]["note"] = (
+        "Inconclusive: rust-actix did not reach saturation (1 trial measures no run-to-run variation)."
+    )
+    md = render_run_report(summary)
+    verdict_lines = [ln for ln in md.splitlines() if ln.startswith("**Inconclusive:**")]
+    assert len(verdict_lines) == 1
+    assert "Inconclusive: Inconclusive:" not in verdict_lines[0]
+    assert verdict_lines[0].lower().count("run-to-run variation") == 1
+
+
 def test_empty_state_catalog_and_benchmark_readme() -> None:
     index_data = {
         "schema_version": 1,
