@@ -25,8 +25,8 @@ scenarios:
       path: /hello
     stages:
       ramp:
-        from_clients: 500
-        to_clients: 8000
+        from_clients: 1500
+        to_clients: 12000
         steps: 16
         duration_s: 15
 
@@ -38,8 +38,8 @@ scenarios:
       path: /json
     stages:
       ramp:
-        from_clients: 500
-        to_clients: 8000
+        from_clients: 1500
+        to_clients: 12000
         steps: 16
         duration_s: 15
 

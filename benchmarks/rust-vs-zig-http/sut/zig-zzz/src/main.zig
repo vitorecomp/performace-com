@@ -72,7 +72,7 @@ pub fn main(init: std.process.Init) !void {
         s.* = try transport.tcp(allocator, .{
             .host = host,
             .port = port,
-            .backlog = 8192,
+            .backlog = 16384,
         });
         opened += 1;
     }
@@ -85,10 +85,10 @@ pub fn main(init: std.process.Init) !void {
     defer router.deinit(allocator);
 
     // Static pooling avoids reallocating active Provision/Task slices across coroutine yields.
-    // At WORKERS=4 this gives 4096 connections/worker (16384 total, >2x the 8000-client ramp).
+    // At WORKERS=4 this gives 8192 connections/worker (32768 total, 2.73x the 12000-client ramp).
     const max_conns_per_worker: u32 = @max(
-        @as(u32, 4096),
-        @as(u32, @intCast((16384 + workers - 1) / workers)),
+        @as(u32, 8192),
+        @as(u32, @intCast((32768 + workers - 1) / workers)),
     );
 
     const EntryParams = struct {
