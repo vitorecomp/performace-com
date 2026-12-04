@@ -298,28 +298,33 @@ def gcloud_token_provider(
     timeout_s: float = 15.0,
     cache_ttl_s: float = 300.0,
 ) -> Callable[[], str]:
-    """Return a token provider invoking `gcloud auth print-access-token`."""
+    """Return a token provider invoking `gcloud auth application-default print-access-token`."""
 
     def _fetch() -> tuple[str, float]:
         try:
-            res = proc.run([gcloud_bin, "auth", "print-access-token"], timeout_s=timeout_s, check=False)
+            res = proc.run(
+                [gcloud_bin, "auth", "application-default", "print-access-token"],
+                timeout_s=timeout_s,
+                check=False,
+            )
         except SubprocessError as exc:
             raise BusError(
-                f"Failed to obtain GCP access token via gcloud: {exc.message}",
-                hint=exc.hint or "Run 'gcloud auth login' and verify gcloud is installed.",
+                f"Failed to obtain GCP ADC access token via gcloud: {exc.message}",
+                hint=exc.hint
+                or "Run 'gcloud auth application-default login' (gcloud auth login alone is not enough) and verify gcloud is installed.",
             ) from exc
         if res.returncode != 0:
             detail = (res.stderr.strip() or res.stdout.strip()).splitlines()
             tail = detail[-1] if detail else f"exit code {res.returncode}"
             raise BusError(
-                f"Failed to obtain GCP access token via gcloud: {tail}",
-                hint="Run 'gcloud auth login' and verify your active account.",
+                f"Failed to obtain GCP ADC access token via gcloud: {tail}",
+                hint="Run 'gcloud auth application-default login' (gcloud auth login alone is not enough) and verify your active credentials.",
             )
         token = res.stdout.strip()
         if not token:
             raise BusError(
-                "gcloud auth print-access-token returned empty output",
-                hint="Run 'gcloud auth login' to refresh credentials.",
+                "gcloud auth application-default print-access-token returned empty output",
+                hint="Run 'gcloud auth application-default login' to refresh credentials.",
             )
         return token, cache_ttl_s
 
