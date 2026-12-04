@@ -76,6 +76,8 @@ pub struct MetricsAccumulator {
     pub errors: ErrorCounts,
     pub bytes_in: u64,
     pub hist: Histogram<u64>,
+    pub think_time_sum_us: u128,
+    pub think_time_count: u64,
 }
 
 impl MetricsAccumulator {
@@ -90,6 +92,23 @@ impl MetricsAccumulator {
             errors: ErrorCounts::default(),
             bytes_in: 0,
             hist,
+            think_time_sum_us: 0,
+            think_time_count: 0,
+        }
+    }
+
+    #[inline]
+    pub fn record_think_time(&mut self, actual_us: u64) {
+        self.think_time_sum_us += actual_us as u128;
+        self.think_time_count += 1;
+    }
+
+    pub fn mean_think_time_ms(&self) -> Option<f64> {
+        if self.think_time_count == 0 {
+            None
+        } else {
+            let mean_us = (self.think_time_sum_us as f64) / (self.think_time_count as f64);
+            Some(round_3(mean_us / 1000.0))
         }
     }
 
@@ -139,6 +158,8 @@ impl MetricsAccumulator {
         self.ok += other.ok;
         self.errors.add_assign(&other.errors);
         self.bytes_in += other.bytes_in;
+        self.think_time_sum_us += other.think_time_sum_us;
+        self.think_time_count += other.think_time_count;
         let _ = self.hist.add(&other.hist);
     }
 
@@ -151,6 +172,8 @@ impl MetricsAccumulator {
         self.ok = 0;
         self.errors = ErrorCounts::default();
         self.bytes_in = 0;
+        self.think_time_sum_us = 0;
+        self.think_time_count = 0;
         self.hist.reset();
     }
 }
@@ -190,6 +213,7 @@ pub struct StageSummary {
     pub rps: f64,
     pub bytes_in: u64,
     pub latency_ms: LatencyMs,
+    pub think_time_ms_actual: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

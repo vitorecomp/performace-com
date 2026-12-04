@@ -240,10 +240,9 @@ def test_run_driver_raises_validation_error_when_outputs_missing(tmp_path: Path)
         run_driver(sc, {"scheme": "http", "host": "127.0.0.1", "port": 8080}, tmp_path, job=job, runtime=rt)
 
 
-def test_run_driver_rejects_unimplemented_and_unknown_drivers(tmp_path: Path) -> None:
+def test_run_driver_rejects_unknown_driver(tmp_path: Path) -> None:
     job = _sample_job(_sample_scenario())
     rt = FakeContainerRuntime()
-    for drv, pattern in (("k6", "wave 2"), ("custom", "wave 2"), ("bogus", "Unknown load driver")):
-        sc = {**_sample_scenario(), "driver": drv}
-        with pytest.raises(BenchError, match=pattern):
-            run_driver(sc, {"scheme": "http", "host": "127.0.0.1", "port": 8080}, tmp_path, job=job, runtime=rt)
+    sc = {**_sample_scenario(), "driver": "bogus"}
+    with pytest.raises(BenchError, match="Unknown load driver"):
+        run_driver(sc, {"scheme": "http", "host": "127.0.0.1", "port": 8080}, tmp_path, job=job, runtime=rt)

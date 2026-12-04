@@ -15,6 +15,8 @@ from typing import Any, Protocol
 
 from helpers.common.errors import BenchError
 from helpers.common.jsonio import write_json
+from helpers.load.custom.runner import run_custom
+from helpers.load.k6.runner import run_k6
 from helpers.load.validation import DriverValidationError, validate_driver_output
 
 RAMP_HTTP_DIR = Path(__file__).resolve().parent / "ramp-http"
@@ -121,6 +123,16 @@ def _ensure_ramp_http_image(runtime: ContainerRuntime) -> str:
     return image
 
 
+def _ensure_pulled_image(runtime: ContainerRuntime, cache_name: str, image: str) -> str:
+    key = _cache_key(runtime, cache_name)
+    cached = _IMAGE_CACHE.get(key)
+    if cached == image:
+        return cached
+    runtime.pull(image, if_missing=True)
+    _remember_image(runtime, cache_name, image)
+    return image
+
+
 def ensure_driver_images(job: dict[str, Any], runtime: ContainerRuntime) -> dict[str, str]:
     """Pre-build or pre-pull container images for every driver referenced by `job`."""
     images: dict[str, str] = {}
@@ -140,9 +152,7 @@ def ensure_driver_images(job: dict[str, Any], runtime: ContainerRuntime) -> dict
                     hint="Pin the k6 image in helpers/telemetry/images.json.",
                 )
             if "k6" not in images:
-                runtime.pull(str(k6_img), if_missing=True)
-                images["k6"] = str(k6_img)
-                _remember_image(runtime, "k6", str(k6_img))
+                images["k6"] = _ensure_pulled_image(runtime, "k6", str(k6_img))
         elif driver == "custom":
             custom_img = scenario.get("image")
             if not custom_img:
@@ -150,8 +160,7 @@ def ensure_driver_images(job: dict[str, Any], runtime: ContainerRuntime) -> dict
                     f"Scenario '{scenario.get('name', '?')}' uses driver 'custom' without 'image'.",
                 )
             ref = str(custom_img)
-            if ref not in images.values():
-                runtime.pull(ref, if_missing=True)
+            _ensure_pulled_image(runtime, f"custom:{ref}", ref)
             images[f"custom:{scenario.get('name', ref)}"] = ref
         else:
             raise BenchError(
@@ -220,6 +229,14 @@ def _scheduled_duration_s(scenario: dict[str, Any]) -> float:
     return total
 
 
+def _driver_timeout_s(scenario: dict[str, Any], job: dict[str, Any]) -> float:
+    sched_s = _scheduled_duration_s(scenario)
+    req_timeout_s = float(scenario.get("request_timeout_ms", 1000)) / 1000.0
+    limits = job.get("limits") or {}
+    unit_timeout_s = float(limits.get("unit_timeout_s", 420.0))
+    return max(unit_timeout_s, sched_s + max(30.0, req_timeout_s * 5.0 + 15.0))
+
+
 def run_driver(
     scenario: dict[str, Any],
     target: dict[str, Any],
@@ -232,13 +249,33 @@ def run_driver(
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     driver = str(scenario.get("driver", "ramp-http"))
+    timeout_s = _driver_timeout_s(scenario, job)
+    nofile = _effective_nofile()
 
     if driver == "ramp-http":
-        _run_ramp_http(scenario, target, out_dir, job=job, runtime=runtime)
-    elif driver in {"k6", "custom"}:
-        raise BenchError(
-            f"Load driver '{driver}' is scheduled for wave 2 and is not implemented yet.",
-            hint="Use driver 'ramp-http' for M1 benchmarks.",
+        _run_ramp_http(scenario, target, out_dir, runtime=runtime, nofile=nofile, timeout_s=timeout_s)
+    elif driver == "k6":
+        k6_img = (job.get("images") or {}).get("k6")
+        if not k6_img:
+            raise BenchError(
+                "Job uses driver 'k6' but job.images.k6 is not set.",
+                hint="Pin the k6 image in helpers/telemetry/images.json.",
+            )
+        image = _ensure_pulled_image(runtime, "k6", str(k6_img))
+        run_k6(
+            scenario, target, out_dir,
+            job=job, runtime=runtime, image=image, nofile=nofile, timeout_s=timeout_s,
+        )
+    elif driver == "custom":
+        custom_img = scenario.get("image")
+        if not custom_img:
+            raise BenchError(
+                f"Scenario '{scenario.get('name', '?')}' uses driver 'custom' without 'image'.",
+            )
+        image = _ensure_pulled_image(runtime, f"custom:{custom_img}", str(custom_img))
+        run_custom(
+            scenario, target, out_dir,
+            job=job, runtime=runtime, image=image, nofile=nofile, timeout_s=timeout_s,
         )
     else:
         raise BenchError(
@@ -254,17 +291,12 @@ def _run_ramp_http(
     target: dict[str, Any],
     out_dir: Path,
     *,
-    job: dict[str, Any],
     runtime: ContainerRuntime,
+    nofile: int,
+    timeout_s: float,
 ) -> None:
     image = _ensure_ramp_http_image(runtime)
     cfg = build_ramp_http_config(scenario, target, container_out_dir="/out")
-
-    sched_s = _scheduled_duration_s(scenario)
-    req_timeout_s = float(cfg["request_timeout_ms"]) / 1000.0
-    limits = job.get("limits") or {}
-    unit_timeout_s = float(limits.get("unit_timeout_s", 420.0))
-    timeout_s = max(unit_timeout_s, sched_s + max(30.0, req_timeout_s * 5.0 + 15.0))
 
     raw_name = str(scenario.get("name") or "scenario")
     safe_name = "".join(ch if ch.isalnum() or ch == "-" else "-" for ch in raw_name.lower())
@@ -278,7 +310,7 @@ def _run_ramp_http(
             image,
             name=cname,
             command=["--config", "/config/config.json"],
-            nofile=_effective_nofile(),
+            nofile=nofile,
             network="host",
             mounts=[
                 (cfg_dir, "/config", True),
