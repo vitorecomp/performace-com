@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
@@ -49,6 +50,40 @@ from helpers.runner.provider import (
 
 
 BOOT_AND_BUILD_ALLOWANCE_S = 300.0
+_BUS_TOKEN_CACHE_TTL_S = 300.0
+
+
+class _CachingAdcTokenProvider:
+    """Thread-safe caching wrapper with 401 invalidation for GcsBus ADC tokens."""
+
+    def __init__(
+        self,
+        fetch_token: Callable[[], str],
+        *,
+        ttl_s: float = _BUS_TOKEN_CACHE_TTL_S,
+        clock_fn: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._fetch_token = fetch_token
+        self._ttl_s = ttl_s
+        self._clock_fn = clock_fn
+        self._lock = threading.Lock()
+        self._token: str | None = None
+        self._expires_at: float = 0.0
+
+    def __call__(self) -> str:
+        with self._lock:
+            now = self._clock_fn()
+            if self._token is not None and now < self._expires_at:
+                return self._token
+            token = self._fetch_token()
+            self._token = token
+            self._expires_at = now + max(0.0, self._ttl_s)
+            return token
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._token = None
+            self._expires_at = 0.0
 
 
 def _utc_now() -> str:
@@ -220,7 +255,7 @@ class GcpProvider:
     def _get_tf(self, log: Any = None) -> TerraformRunner:
         if self._tf_runner is not None:
             return self._tf_runner
-        return TerraformRunner(self._client, emit=_emit_fn(log))
+        return TerraformRunner(emit=_emit_fn(log))
 
     def preflight(self, req: PreflightRequest) -> PreflightResult:
         """Validate auth, project, APIs, quotas, zones, and pricing without creating anything."""
@@ -362,7 +397,10 @@ class GcpProvider:
             run_id=req.run_id,
             provider=self.name,
             bus_url=bus_url,
-            token_provider=self._client.print_access_token,
+            token_provider=_CachingAdcTokenProvider(
+                self._client.print_access_token,
+                clock_fn=self._clock_fn,
+            ),
             zone=placement.zone,
             region=region,
             provisioning=req.preflight.provisioning,

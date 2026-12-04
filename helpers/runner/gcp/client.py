@@ -7,9 +7,13 @@ real cloud CLIs.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import shutil
+import urllib.error
+import urllib.parse
+import urllib.request
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Protocol
@@ -20,6 +24,12 @@ from helpers.common.proc import CmdResult, run as proc_run
 _STANDARD_ZONE_RE = re.compile(r"^[a-z]+-[a-z]+[0-9]+-[a-z]$")
 _PERFBENCH_NAME_PREFIX = "perfbench-"
 _PERFBENCH_SA_PREFIX = "pb-"
+_DEFAULT_COMPUTE_API_BASE = "https://compute.googleapis.com"
+_DEFAULT_STORAGE_API_BASE = "https://storage.googleapis.com"
+_ADC_LOGIN_HINT = (
+    "Run `gcloud auth application-default login` to configure Application Default "
+    "Credentials (`gcloud auth login` alone is not enough for Terraform and the GCS bus)."
+)
 
 
 class CloudClient(Protocol):
@@ -28,6 +38,7 @@ class CloudClient(Protocol):
     def which(self, tool: str) -> str | None: ...
     def active_account(self) -> str | None: ...
     def print_access_token(self) -> str: ...
+    def verify_adc_endpoints(self, project_id: str, region: str) -> None: ...
     def describe_project(self, project_id: str) -> dict[str, Any] | None: ...
     def list_enabled_services(self, project_id: str) -> set[str]: ...
     def describe_region_quotas(self, project_id: str, region: str) -> dict[str, dict[str, float]]: ...
@@ -90,6 +101,43 @@ def _parse_json_list(raw: str, action: str) -> list[dict[str, Any]]:
     return [item for item in parsed if isinstance(item, dict)]
 
 
+def _extract_api_error_reason(raw_body: bytes, fallback: str) -> str:
+    text = raw_body.decode("utf-8", errors="replace").strip()
+    if not text:
+        return fallback
+    try:
+        payload = json.loads(text)
+    except json.JSONDecodeError:
+        return text[:300]
+    if isinstance(payload, dict):
+        err = payload.get("error")
+        if isinstance(err, dict):
+            parts: list[str] = []
+            status = str(err.get("status") or "").strip()
+            msg = str(err.get("message") or "").strip()
+            if status:
+                parts.append(status)
+            errors_list = err.get("errors")
+            if isinstance(errors_list, list):
+                for item in errors_list:
+                    if isinstance(item, dict):
+                        r = str(item.get("reason") or "").strip()
+                        if r and r not in parts:
+                            parts.append(r)
+            details = err.get("details")
+            if isinstance(details, list):
+                for item in details:
+                    if isinstance(item, dict):
+                        r = str(item.get("reason") or "").strip()
+                        if r and r not in parts:
+                            parts.append(r)
+            if msg:
+                parts.append(msg)
+            if parts:
+                return ": ".join(parts)[:300]
+    return text[:300]
+
+
 class GcloudClient:
     """Production CloudClient executing gcloud via helpers.common.proc.run."""
 
@@ -98,11 +146,17 @@ class GcloudClient:
         *,
         run_fn: Callable[..., CmdResult] | None = None,
         which_fn: Callable[[str], str | None] | None = None,
+        urlopen_fn: Callable[..., Any] | None = None,
+        compute_api_base: str = _DEFAULT_COMPUTE_API_BASE,
+        storage_api_base: str = _DEFAULT_STORAGE_API_BASE,
         log_file: Path | None = None,
         timeout_s: float = 120.0,
     ) -> None:
         self._run = run_fn or proc_run
         self._which = which_fn or shutil.which
+        self._urlopen = urlopen_fn or urllib.request.urlopen
+        self._compute_api_base = compute_api_base.rstrip("/")
+        self._storage_api_base = storage_api_base.rstrip("/")
         self._log_file = log_file
         self._timeout_s = timeout_s
 
@@ -144,7 +198,7 @@ class GcloudClient:
 
     def print_access_token(self) -> str:
         res = self._exec(
-            ["auth", "print-access-token", "--quiet"],
+            ["auth", "application-default", "print-access-token", "--quiet"],
             check=False,
             redact_stdout=True,
         )
@@ -152,10 +206,58 @@ class GcloudClient:
         if res.returncode != 0 or not token:
             detail = res.stderr.strip() or f"exit {res.returncode}"
             raise BenchError(
-                f"Could not obtain a fresh GCP OAuth access token: {detail}",
-                hint="Run `gcloud auth login` and verify your active account.",
+                f"Could not obtain an Application Default Credentials (ADC) access token: {detail}",
+                hint=_ADC_LOGIN_HINT,
             )
         return token
+
+    def verify_adc_endpoints(self, project_id: str, region: str) -> None:
+        """Prove ADC works against the plain Compute and Storage REST endpoints."""
+        token = self.print_access_token()
+        proj_q = urllib.parse.quote(project_id, safe="")
+        reg_q = urllib.parse.quote(region, safe="")
+        checks = (
+            (
+                "Compute Engine",
+                f"{self._compute_api_base}/compute/v1/projects/{proj_q}/regions/{reg_q}",
+            ),
+            (
+                "Cloud Storage",
+                f"{self._storage_api_base}/storage/v1/b?project={proj_q}&maxResults=1",
+            ),
+        )
+        for service_name, url in checks:
+            req = urllib.request.Request(
+                url,
+                headers={"Authorization": f"Bearer {token}"},
+                method="GET",
+            )
+            try:
+                with self._urlopen(req, timeout=15.0) as resp:
+                    status = getattr(resp, "status", 200)
+                    if status >= 400:
+                        body = resp.read() if hasattr(resp, "read") else b""
+                        reason = _extract_api_error_reason(body, f"HTTP {status}").replace(
+                            token, "<REDACTED>"
+                        )
+                        raise BenchError(
+                            f"ADC credential check failed for {service_name} (HTTP {status}): {reason}",
+                            hint=_ADC_LOGIN_HINT,
+                        )
+            except urllib.error.HTTPError as exc:
+                raw_body = exc.read() if hasattr(exc, "read") else b""
+                reason = _extract_api_error_reason(raw_body, str(exc.reason or f"HTTP {exc.code}"))
+                reason = reason.replace(token, "<REDACTED>")
+                raise BenchError(
+                    f"ADC credential check failed for {service_name} (HTTP {exc.code}): {reason}",
+                    hint=_ADC_LOGIN_HINT,
+                ) from exc
+            except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+                err_msg = str(exc).replace(token, "<REDACTED>")
+                raise BenchError(
+                    f"ADC credential check could not reach {service_name} API: {err_msg}",
+                    hint="Check network connectivity and run `gcloud auth application-default login`.",
+                ) from exc
 
     def describe_project(self, project_id: str) -> dict[str, Any] | None:
         res = self._exec(

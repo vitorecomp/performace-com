@@ -74,9 +74,6 @@ def run_preflight(
             hint="Run `gcloud auth login` first.",
         )
 
-    # Confirm we can mint a fresh token before touching anything else.
-    client.print_access_token()
-
     project_info = client.describe_project(project_id)
     if project_info is None:
         raise BenchError(
@@ -97,6 +94,10 @@ def run_preflight(
             f"Required GCP API(s) not enabled in {project_id}: {', '.join(missing_apis)}.",
             hint=f"Run: gcloud services enable {' '.join(missing_apis)} --project={project_id}",
         )
+
+    # Prove Application Default Credentials against the plain Compute and Storage
+    # REST endpoints BEFORE confirmation so 401/ADC errors stop before creation.
+    client.verify_adc_endpoints(project_id, region)
 
     warnings: list[str] = []
     vcpu_counts = [estimate_vcpus(mt) for mt in host_machine_types.values()]

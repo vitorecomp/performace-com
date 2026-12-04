@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +13,7 @@ import pytest
 from helpers.common.bus import FileBus
 from helpers.common.errors import BenchError
 from helpers.common.proc import CmdResult
+from helpers.runner.gcp.client import GcloudClient
 from helpers.runner.gcp.placement import classify_terraform_error, provision_with_failover
 from helpers.runner.gcp.preflight import run_preflight
 from helpers.runner.gcp.provider import BOOT_AND_BUILD_ALLOWANCE_S, GcpProvider
@@ -141,6 +144,7 @@ def test_preflight_allows_zero_preemptible_cpus_and_creates_nothing(tmp_path: Pa
     assert res.estimated_cost_usd is not None and res.estimated_cost_usd > 0
     assert res.notes["boot_and_build_allowance_s"] == BOOT_AND_BUILD_ALLOWANCE_S == 300.0
     assert any("PREEMPTIBLE_CPUS" in w for w in res.warnings)
+    assert client.adc_probe_calls == [("demo-proj", "us-central1")]
     # Nothing created during preflight (before user confirmation)
     assert client.mutating_calls == []
     assert not (tmp_path / "run" / "tf").exists()
@@ -248,7 +252,7 @@ def test_placement_cycles_zones_on_capacity_and_stops_at_once_on_fatal(tmp_path:
         raise AssertionError(f"unexpected cmd {cmd}")
 
     emitted: list[str] = []
-    tf = TerraformRunner(client, run_fn=fake_run, emit=emitted.append)
+    tf = TerraformRunner(run_fn=fake_run, emit=emitted.append)
     staged = tf.stage_workspace(REPO_ROOT, "vm-pair", tmp_path / "tf")
     clock = _FakeClock()
 
@@ -267,11 +271,9 @@ def test_placement_cycles_zones_on_capacity_and_stops_at_once_on_fatal(tmp_path:
     assert res.zone == "us-central1-a"  # succeeded on round 2!
     assert res.attempts == 3
     assert [c[1] for c in calls] == ["us-central1-a", "us-central1-b", "us-central1-a"]
-    # Fresh OAuth token minted on every apply invocation!
-    assert [c[2] for c in calls] == ["fake-oauth-token-1", "fake-oauth-token-2", "fake-oauth-token-3"]
-    # Token must NOT appear in any log file
-    for log_file in (tmp_path / "logs").glob("*.log"):
-        assert "fake-oauth-token" not in log_file.read_text(encoding="utf-8")
+    # Terraform must NEVER inject GOOGLE_OAUTH_ACCESS_TOKEN (uses provider ADC discovery)
+    assert [c[2] for c in calls] == [None, None, None]
+    assert client.token_counter == 0
 
     # Now verify fatal error (quota/permission/policy) stops immediately on attempt 1!
     fatal_calls: list[str] = []
@@ -289,7 +291,7 @@ def test_placement_cycles_zones_on_capacity_and_stops_at_once_on_fatal(tmp_path:
             )
         return CmdResult(args=tuple(cmd), returncode=0, stdout="", stderr="", duration_s=0.01)
 
-    tf_fatal = TerraformRunner(client, run_fn=fatal_run)
+    tf_fatal = TerraformRunner(run_fn=fatal_run)
     with pytest.raises(BenchError, match="non-retryable error"):
         provision_with_failover(
             tf_fatal,
@@ -352,7 +354,7 @@ def test_supervise_handles_preemption_and_preserves_trials(tmp_path: Path) -> No
             )
         raise AssertionError(cmd)
 
-    tf = TerraformRunner(client, run_fn=fake_run)
+    tf = TerraformRunner(run_fn=fake_run)
     provider = GcpProvider(
         client=client,
         tf_runner=tf,
@@ -447,7 +449,7 @@ def test_supervise_budget_stop_and_stale_heartbeat(tmp_path: Path) -> None:
             )
         raise AssertionError(cmd)
 
-    tf = TerraformRunner(client, run_fn=fake_run)
+    tf = TerraformRunner(run_fn=fake_run)
     provider = GcpProvider(
         client=client,
         tf_runner=tf,
@@ -515,7 +517,7 @@ def test_destroy_is_idempotent_and_loud_on_failure_or_leftovers(tmp_path: Path) 
             return CmdResult(args=tuple(cmd), returncode=0, stdout="Destroy complete!", stderr="", duration_s=0.01)
         raise AssertionError(cmd)
 
-    tf = TerraformRunner(client, run_fn=fake_run)
+    tf = TerraformRunner(run_fn=fake_run)
     provider = GcpProvider(client=client, tf_runner=tf)
     work_dir = tmp_path / "work"
 
@@ -580,7 +582,7 @@ def test_supervise_stale_heartbeat_triggers_epoch_and_failed_status_stops(tmp_pa
             )
         raise AssertionError(cmd)
 
-    tf = TerraformRunner(client, run_fn=fake_run)
+    tf = TerraformRunner(run_fn=fake_run)
     provider = GcpProvider(
         client=client,
         tf_runner=tf,
@@ -659,7 +661,7 @@ def test_vm_tier_topology_passes_dependency_vars(tmp_path: Path) -> None:
             )
         raise AssertionError(cmd)
 
-    tf = TerraformRunner(client, run_fn=fake_run)
+    tf = TerraformRunner(run_fn=fake_run)
     provider = GcpProvider(client=client, tf_runner=tf)
     work_dir = tmp_path / "work"
     job = _sample_job(topology="vm-tier")
@@ -717,7 +719,7 @@ def test_placement_retries_transient_sa_propagation_in_same_zone(tmp_path: Path)
             )
         raise AssertionError(cmd)
 
-    tf = TerraformRunner(client, run_fn=fake_run)
+    tf = TerraformRunner(run_fn=fake_run)
     staged = tf.stage_workspace(REPO_ROOT, "vm-pair", tmp_path / "tf")
     res = provision_with_failover(
         tf,
@@ -751,7 +753,7 @@ def test_placement_retries_transient_sa_propagation_in_same_zone(tmp_path: Path)
             )
         return CmdResult(args=tuple(cmd), returncode=0, stdout="", stderr="", duration_s=0.01)
 
-    tf_fail = TerraformRunner(client, run_fn=always_transient)
+    tf_fail = TerraformRunner(run_fn=always_transient)
     with pytest.raises(BenchError, match="after 3 transient attempt"):
         provision_with_failover(
             tf_fail,
@@ -796,7 +798,7 @@ def test_collect_diagnostics_captures_serial_for_silent_hosts_and_never_raises(t
             )
         raise AssertionError(cmd)
 
-    tf = TerraformRunner(client, run_fn=fake_run)
+    tf = TerraformRunner(run_fn=fake_run)
     provider = GcpProvider(client=client, tf_runner=tf)
     work_dir = tmp_path / "work"
     job = _sample_job()
@@ -868,7 +870,7 @@ def test_supervise_tcp_timeout_failure_names_firewall_rule(tmp_path: Path) -> No
             )
         raise AssertionError(cmd)
 
-    tf = TerraformRunner(client, run_fn=fake_run)
+    tf = TerraformRunner(run_fn=fake_run)
     provider = GcpProvider(client=client, tf_runner=tf, clock_fn=clock.monotonic, wall_fn=clock.time, sleep_fn=clock.sleep)
     work_dir = tmp_path / "work"
     job = _sample_job()
@@ -894,3 +896,199 @@ def test_supervise_tcp_timeout_failure_names_firewall_rule(tmp_path: Path) -> No
     assert sup.ok is False
     assert sup.status == "failed"
     assert f"perfbench-{RUN_ID}-loadgen-to-sut" in (sup.hint or "")
+
+
+# --- ADC credentials, Terraform env hygiene, and preflight REST probe tests ---
+
+
+def test_terraform_env_omits_oauth_token_and_preserves_caller_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(tmp_path / "adc.json"))
+    seen_envs: list[dict[str, str]] = []
+
+    def fake_run(cmd, *, env=None, **_kwargs):
+        seen_envs.append(dict(env or {}))
+        chdir = Path(cmd[1].split("=", 1)[1])
+        sub = cmd[2]
+        if sub == "init":
+            (chdir / ".terraform").mkdir(exist_ok=True)
+            return CmdResult(args=tuple(cmd), returncode=0, stdout="ok", stderr="", duration_s=0.01)
+        if sub == "apply":
+            (chdir / "terraform.tfstate").write_text(json.dumps({"resources": [{"type": "vm"}]}))
+            return CmdResult(args=tuple(cmd), returncode=0, stdout="Apply complete!", stderr="", duration_s=0.01)
+        if sub == "output":
+            return CmdResult(args=tuple(cmd), returncode=0, stdout="{}", stderr="", duration_s=0.01)
+        if sub == "destroy":
+            (chdir / "terraform.tfstate").write_text(json.dumps({"resources": []}))
+            return CmdResult(args=tuple(cmd), returncode=0, stdout="Destroy complete!", stderr="", duration_s=0.01)
+        raise AssertionError(cmd)
+
+    tf = TerraformRunner(run_fn=fake_run)
+    staged = tf.stage_workspace(REPO_ROOT, "vm-pair", tmp_path / "tf")
+    tf.apply(staged, {"project_id": "demo-proj", "region": "us-central1", "zone": "us-central1-a"}, log_dir=tmp_path / "logs")
+    tf.destroy(staged.root_dir, log_dir=tmp_path / "logs")
+
+    assert len(seen_envs) >= 4
+    for env in seen_envs:
+        assert "GOOGLE_OAUTH_ACCESS_TOKEN" not in env
+        assert "GOOGLE_APPLICATION_CREDENTIALS" not in env  # inherited unchanged from os.environ
+
+
+def test_gcloud_client_adc_token_and_endpoint_probes_ok_and_401(tmp_path: Path) -> None:
+    log_file = tmp_path / "gcloud.log"
+    seen_cmds: list[list[str]] = []
+    secret_tok = "adc-secret-token-value-999"
+
+    def fake_run(cmd, *, log_file=None, **_kwargs):
+        seen_cmds.append(list(cmd))
+        assert log_file is None  # ADC token command must never log stdout to disk
+        return CmdResult(args=tuple(cmd), returncode=0, stdout=secret_tok + "\n", stderr="", duration_s=0.01)
+
+    seen_requests: list[tuple[str, str]] = []
+    mode = {"status": 200}
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            auth = self.headers.get("Authorization", "")
+            seen_requests.append((self.path, auth))
+            if mode["status"] == 200:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"items": []}')
+                return
+            self.send_response(401)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            body = {
+                "error": {
+                    "code": 401,
+                    "status": "UNAUTHENTICATED",
+                    "message": "Request had invalid authentication credentials.",
+                    "details": [{"reason": "ACCESS_TOKEN_TYPE_UNSUPPORTED"}],
+                }
+            }
+            self.wfile.write(json.dumps(body).encode("utf-8"))
+
+        def log_message(self, _fmt: str, *_args: Any) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        gc = GcloudClient(
+            run_fn=fake_run,
+            compute_api_base=base,
+            storage_api_base=base,
+            log_file=log_file,
+        )
+        # 1. Both Compute and Storage read-only probes succeed with ADC token
+        gc.verify_adc_endpoints("demo-proj", "us-central1")
+        assert seen_cmds == [["gcloud", "auth", "application-default", "print-access-token", "--quiet"]]
+        assert seen_requests == [
+            ("/compute/v1/projects/demo-proj/regions/us-central1", f"Bearer {secret_tok}"),
+            ("/storage/v1/b?project=demo-proj&maxResults=1", f"Bearer {secret_tok}"),
+        ]
+        assert not log_file.exists()
+
+        # 2. HTTP 401 ACCESS_TOKEN_TYPE_UNSUPPORTED raises BenchError with reason + ADC hint
+        mode["status"] = 401
+        with pytest.raises(BenchError) as exc_info:
+            gc.verify_adc_endpoints("demo-proj", "us-central1")
+        err = exc_info.value
+        assert "401" in err.message
+        assert "ACCESS_TOKEN_TYPE_UNSUPPORTED" in err.message
+        assert secret_tok not in err.message
+        assert "gcloud auth application-default login" in (err.hint or "")
+        assert "gcloud auth login" in (err.hint or "")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_preflight_adc_401_blocks_before_provision(tmp_path: Path) -> None:
+    client = FakeCloudClient(
+        adc_probe_error=BenchError(
+            "ADC credential check failed for Compute Engine (HTTP 401): ACCESS_TOKEN_TYPE_UNSUPPORTED",
+            hint="Run `gcloud auth application-default login` (`gcloud auth login` alone is not enough).",
+        )
+    )
+    tf_called = False
+
+    def fail_if_tf_called(*_args, **_kwargs):
+        nonlocal tf_called
+        tf_called = True
+        raise AssertionError("Terraform must not run when preflight ADC check fails")
+
+    provider = GcpProvider(client=client, tf_runner=TerraformRunner(run_fn=fail_if_tf_called))
+    with pytest.raises(BenchError, match="ACCESS_TOKEN_TYPE_UNSUPPORTED") as exc_info:
+        provider.preflight(
+            PreflightRequest(
+                repo_root=REPO_ROOT,
+                run_id=RUN_ID,
+                job=_sample_job(),
+                work_dir=tmp_path / "run",
+                project="demo-proj",
+                region="us-central1",
+            )
+        )
+    assert "gcloud auth application-default login" in (exc_info.value.hint or "")
+    assert tf_called is False
+    assert client.mutating_calls == []
+    assert not (tmp_path / "run" / "tf").exists()
+
+
+def test_provision_bus_token_provider_caches_and_refreshes_on_invalidate(tmp_path: Path) -> None:
+    client = FakeCloudClient()
+    clock = _FakeClock()
+
+    def fake_run(cmd, **_kwargs):
+        sub = cmd[2]
+        chdir = Path(cmd[1].split("=", 1)[1])
+        if sub == "init":
+            (chdir / ".terraform").mkdir(exist_ok=True)
+            return CmdResult(args=tuple(cmd), returncode=0, stdout="ok", stderr="", duration_s=0.01)
+        if sub == "apply":
+            (chdir / "terraform.tfstate").write_text(json.dumps({"resources": [{"type": "vm"}]}))
+            return CmdResult(args=tuple(cmd), returncode=0, stdout="Apply complete!", stderr="", duration_s=0.01)
+        if sub == "output":
+            vd = json.loads((chdir / "terraform.tfvars.json").read_text(encoding="utf-8"))
+            return CmdResult(
+                args=tuple(cmd),
+                returncode=0,
+                stdout=json.dumps(_fake_tf_outputs(vd["zone"], vd["epoch"], vd["bucket_name"])),
+                stderr="",
+                duration_s=0.01,
+            )
+        raise AssertionError(cmd)
+
+    provider = GcpProvider(
+        client=client,
+        tf_runner=TerraformRunner(run_fn=fake_run),
+        clock_fn=clock.monotonic,
+        wall_fn=clock.time,
+        sleep_fn=clock.sleep,
+    )
+    work_dir = tmp_path / "work"
+    job = _sample_job()
+    pf = provider.preflight(
+        PreflightRequest(repo_root=REPO_ROOT, run_id=RUN_ID, job=job, work_dir=work_dir, project="demo-proj", zones=("us-central1-a",))
+    )
+    prov = provider.provision(ProvisionRequest(repo_root=REPO_ROOT, run_id=RUN_ID, job=job, preflight=pf, work_dir=work_dir))
+    assert prov.token_provider is not None
+    # Provision itself did not mint a token for Terraform
+    assert client.token_counter == 0
+
+    tok1 = prov.token_provider()
+    tok2 = prov.token_provider()
+    assert tok1 == tok2 == "fake-oauth-token-1"
+    assert client.token_counter == 1
+
+    prov.token_provider.invalidate()  # type: ignore[attr-defined]
+    tok3 = prov.token_provider()
+    assert tok3 == "fake-oauth-token-2"
+    assert client.token_counter == 2
