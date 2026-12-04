@@ -78,7 +78,7 @@ def test_ramp_http_container_end_to_end(tmp_path: Path) -> None:
                 {"clients": 4, "duration_s": 2},
                 {"clients": 8, "duration_s": 2},
             ],
-            "think_time_ms": 20,
+            "think_time_ms": 10,
             "think_time_jitter": 0.1,
             "request_timeout_ms": 1000,
             "interval_s": 1,
@@ -111,6 +111,10 @@ def test_ramp_http_container_end_to_end(tmp_path: Path) -> None:
         assert summary["totals"]["error_rate"] == 0.0
         assert summary["response_sample"]["status"] == 200
         assert summary["response_sample"]["body_bytes"] == len(body)
+        for st in summary["stages"]:
+            actual_think = st["think_time_ms_actual"]
+            assert actual_think is not None
+            assert abs(actual_think - 10.0) / 10.0 < 0.03
 
         driver_all_reqs = sum(iv["requests"] for iv in intervals)
         assert driver_all_reqs == request_count[0]
