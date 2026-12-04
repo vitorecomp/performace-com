@@ -18,11 +18,13 @@ from helpers.common.errors import BenchError
 from helpers.common.jsonio import read_json
 from helpers.runner import cli
 from helpers.runner.bundle import build_bundle, unpack_bundle, verify_smoke_record, write_smoke_record
-from helpers.runner.lifecycle import RunOptions, execute_run
+from helpers.runner.lifecycle import RunOptions, execute_run, format_gcp_confirmation
 from helpers.runner.local import LocalProvider
 from helpers.runner.provider import (
     DestroyRequest,
     DestroyResult,
+    DiagnosticsRequest,
+    HostInstance,
     LeftoverResource,
     PreflightRequest,
     PreflightResult,
@@ -394,7 +396,7 @@ def test_gcp_gates_confirmation_and_destroy_always_runs(tmp_path: Path) -> None:
     assert "LEFTOVERS" in err_left.getvalue()
 
 
-@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
 def test_destroy_always_runs_on_sigint_and_sigterm(tmp_path: Path, sig: signal.Signals) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -482,5 +484,331 @@ def test_local_destroy_real_podman_only_removes_own_run(tmp_path: Path) -> None:
         ps_out = subprocess.run([rt, "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True, check=True).stdout
         assert own_name not in ps_out
         assert other_name in ps_out
+
+        # Labeled run-network cleanup: only own run's network removed
+        own_net = f"perfbench-{own_rid}-net"
+        other_net = f"perfbench-{other_rid}-net"
+        subprocess.run(
+            [rt, "network", "create", "--label", "perfbench=true", "--label", f"perfbench.run={own_rid}", own_net],
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            [rt, "network", "create", "--label", "perfbench=true", "--label", f"perfbench.run={other_rid}", other_net],
+            check=True,
+            capture_output=True,
+        )
+        res_net = LocalProvider().destroy(DestroyRequest(repo_root=tmp_path, run_id=own_rid, work_dir=tmp_path))
+        assert res_net.ok is True
+        assert f"network:{own_net}" in res_net.destroyed
+        net_out = subprocess.run([rt, "network", "ls", "--format", "{{.Name}}"], capture_output=True, text=True, check=True).stdout
+        assert own_net not in net_out
+        assert other_net in net_out
     finally:
         subprocess.run([rt, "rm", "-f", own_name, other_name], capture_output=True, check=False)
+        subprocess.run([rt, "network", "rm", f"perfbench-{own_rid}-net", f"perfbench-{other_rid}-net"], capture_output=True, check=False)
+
+
+def test_pre_destroy_diagnostics_and_boot_allowance_confirmation(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_mini_repo(repo)
+    write_smoke_record(repo, "demo-http", "20261204-031500-abc1234")
+
+    class _DiagProvider:
+        name = "gcp"
+
+        def __init__(self, *, raise_diag: bool = False) -> None:
+            self.events: list[str] = []
+            self.saw_bus_files: list[bool] = []
+            self.raise_diag = raise_diag
+
+        def preflight(self, req: PreflightRequest) -> PreflightResult:
+            self.events.append("preflight")
+            return PreflightResult(
+                ok=True,
+                provider="gcp",
+                project=req.project,
+                region=req.region,
+                zones=("us-central1-a",),
+                provisioning=req.provisioning,
+                estimated_cost_usd=0.42,
+                pricing_snapshot="helpers/infra/pricing/gcp-2026-12-03.json",
+                notes={"boot_and_build_allowance_s": 300.0},
+            )
+
+        def provision(self, req: ProvisionRequest) -> ProvisionResult:
+            self.events.append("provision")
+            d = req.work_dir / "bus"
+            d.mkdir(parents=True, exist_ok=True)
+            return ProvisionResult(
+                run_id=req.run_id,
+                provider="gcp",
+                bus_url=d.as_uri(),
+                region="us-central1",
+                zone="us-central1-a",
+                provisioning=req.preflight.provisioning,
+            )
+
+        def supervise(self, req: SuperviseRequest) -> SuperviseResult:
+            self.events.append("supervise")
+            req.bus.put_json("logs/sut.log", {"ok": False})
+            req.bus.put_json("heartbeat/sut.json", {"ts": "2026-12-04T00:00:00Z"})
+            req.bus.put_json("status/failed.json", {"phase": "build", "error": "compile failed"})
+            req.bus.put_json("control/epoch.json", {"epoch": 1})
+            req.bus.put_json("hosts/e1/sut.json", {"name": "vm-1"})
+            req.bus.put_json("sut/ready-e1.json", {"candidates": {}})
+            return SuperviseResult(ok=False, status="failed", error="compile failed")
+
+        def collect_diagnostics(self, req: DiagnosticsRequest) -> tuple[Path, ...]:
+            self.events.append("diagnostics")
+            self.saw_bus_files.append((req.work_dir / "bus" / "heartbeat" / "sut.json").is_file())
+            if self.raise_diag:
+                raise RuntimeError("diag boom")
+            serial = req.work_dir / "logs" / "serial-loadgen.log"
+            serial.parent.mkdir(parents=True, exist_ok=True)
+            serial.write_text("serial log", encoding="utf-8")
+            return (serial,)
+
+        def destroy(self, req: DestroyRequest) -> DestroyResult:
+            self.events.append("destroy")
+            return DestroyResult(ok=True, destroyed=("vm-1",))
+
+    # Boot/build allowance stated clearly in confirmation summary
+    conf = format_gcp_confirmation(
+        {
+            "run_id": "20261204-031500-abc1234",
+            "benchmark": {"slug": "demo-http"},
+            "profile": "full",
+            "trials": 1,
+            "topology": {"hosts": {"sut": {"machine_type": "c4-standard-4"}}},
+            "limits": {"run_timeout_s": 5400},
+        },
+        PreflightResult(
+            ok=True,
+            provider="gcp",
+            project="proj",
+            region="us-central1",
+            zones=("us-central1-a",),
+            estimated_cost_usd=0.25,
+            pricing_snapshot="snap.json",
+            notes={"boot_and_build_allowance_s": 300.0},
+        ),
+        type("S", (), {"project": "proj", "region": "us-central1", "budget_usd": 5.0})(),
+    )
+    assert "5.0 min boot/build allowance" in conf
+
+    prov = _DiagProvider()
+    with pytest.raises(BenchError, match="compile failed"):
+        execute_run(
+            repo,
+            RunOptions(slug="demo-http", project="my-proj", yes=True),
+            provider_override=prov,
+            stderr=io.StringIO(),
+        )
+    assert prov.events == ["preflight", "provision", "supervise", "diagnostics", "destroy"]
+    assert prov.saw_bus_files == [True]
+
+    # Even if collect_diagnostics raises, destroy still executes!
+    prov_crash = _DiagProvider(raise_diag=True)
+    with pytest.raises(BenchError, match="compile failed"):
+        execute_run(
+            repo,
+            RunOptions(slug="demo-http", project="my-proj", yes=True),
+            provider_override=prov_crash,
+            stderr=io.StringIO(),
+        )
+    assert prov_crash.events == ["preflight", "provision", "supervise", "diagnostics", "destroy"]
+
+
+def test_pre_destroy_diagnostics_preserves_post_preemption_hosts(tmp_path: Path) -> None:
+    from helpers.runner.gcp.provider import GcpProvider
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_mini_repo(repo)
+    write_smoke_record(repo, "demo-http", "20261204-031500-abc1234")
+
+    class _FakeSerialClient:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str, str, int]] = []
+
+        def get_serial_port_output(self, project: str, zone: str, instance: str, *, port: int = 1) -> str:
+            self.calls.append((project, zone, instance, port))
+            return f"serial for {instance}"
+
+    fake_client = _FakeSerialClient()
+    gcp_prov = GcpProvider(client=fake_client)
+    seen_req_hosts: list[dict[str, HostInstance]] = []
+
+    orig_collect = gcp_prov.collect_diagnostics
+
+    class _PreemptDuringSuperviseProvider:
+        name = "gcp"
+
+        def preflight(self, req: PreflightRequest) -> PreflightResult:
+            return PreflightResult(
+                ok=True,
+                provider="gcp",
+                project=req.project,
+                region=req.region,
+                zones=("us-central1-a", "us-central1-b"),
+                provisioning=req.provisioning,
+            )
+
+        def provision(self, req: ProvisionRequest) -> ProvisionResult:
+            d = req.work_dir / "bus"
+            d.mkdir(parents=True, exist_ok=True)
+            e1_hosts = {
+                "sut": HostInstance(role="sut", name="vm-e1-sut", instance_id="id-1", zone="us-central1-a"),
+            }
+            gcp_prov._last_hosts = dict(e1_hosts)
+            gcp_prov._last_epoch = 1
+            gcp_prov._last_project = req.preflight.project
+            return ProvisionResult(
+                run_id=req.run_id,
+                provider="gcp",
+                bus_url=d.as_uri(),
+                region="us-central1",
+                zone="us-central1-a",
+                provisioning=req.preflight.provisioning,
+                epoch=1,
+                hosts=e1_hosts,
+            )
+
+        def supervise(self, req: SuperviseRequest) -> SuperviseResult:
+            req.bus.put_json("heartbeat/sut.json", {"epoch": 1, "ts": "2026-12-04T00:00:00Z"})
+            # Preemption moves SUT to epoch 2 host, which then fails before heartbeat
+            gcp_prov._last_hosts = {
+                "sut": HostInstance(role="sut", name="vm-e2-sut", instance_id="id-2", zone="us-central1-b"),
+            }
+            gcp_prov._last_epoch = 2
+            raise BenchError("Epoch 2 VM failed to boot")
+
+        def collect_diagnostics(self, req: DiagnosticsRequest) -> list[Path]:
+            seen_req_hosts.append(dict(req.hosts))
+            return orig_collect(req)
+
+        def destroy(self, req: DestroyRequest) -> DestroyResult:
+            return DestroyResult(ok=True, destroyed=("vm-e2-sut",))
+
+    with pytest.raises(BenchError, match="Epoch 2 VM failed to boot"):
+        execute_run(
+            repo,
+            RunOptions(slug="demo-http", project="my-proj", yes=True),
+            provider_override=_PreemptDuringSuperviseProvider(),
+            stderr=io.StringIO(),
+        )
+
+    assert seen_req_hosts == [{}]
+    assert fake_client.calls == [("my-proj", "us-central1-b", "vm-e2-sut", 1)]
+    runs = list((repo / ".bench_work" / "runs").iterdir())
+    assert (runs[0] / "logs" / "serial-sut.log").read_text(encoding="utf-8") == "serial for vm-e2-sut"
+
+
+def test_signals_during_destroy_are_ignored_with_notice(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_mini_repo(repo)
+    write_smoke_record(repo, "demo-http", "20261204-031500-abc1234")
+
+    destroy_started = tmp_path / "destroy_started.txt"
+    destroy_finished = tmp_path / "destroy_finished.txt"
+    runner_script = tmp_path / "run_sig_during_destroy.py"
+    real_root = Path(__file__).resolve().parents[2]
+    runner_script.write_text(
+        "\n".join(
+            [
+                f"import sys, time; sys.path.insert(0, {str(real_root)!r})",
+                "from pathlib import Path",
+                "from helpers.runner.lifecycle import RunOptions, execute_run",
+                "from helpers.runner.provider import DestroyResult, PreflightResult, ProvisionResult, SuperviseResult",
+                f"STARTED = Path({str(destroy_started)!r})",
+                f"FINISHED = Path({str(destroy_finished)!r})",
+                "class SlowDestroyProvider:",
+                "    name = 'gcp'",
+                "    def preflight(self, req): return PreflightResult(ok=True, provider='gcp', project=req.project, region=req.region, provisioning=req.provisioning)",
+                "    def provision(self, req):",
+                "        d = req.work_dir / 'bus'; d.mkdir(parents=True, exist_ok=True)",
+                "        return ProvisionResult(run_id=req.run_id, provider='gcp', bus_url=d.as_uri(), region='us-central1')",
+                "    def supervise(self, req):",
+                "        req.bus.put_json('trials/t1.json', {'trial': 1, 'epoch': 1, 'sut_instance_id': 'vm-1', 'units': ['t1-plaintext-cand-a', 't1-plaintext-cand-b']})",
+                "        for c in ('cand-a', 'cand-b'):",
+                "            pref = f'units/e1/t1-plaintext-{c}'",
+                "            req.bus.put_json(f'{pref}/unit.json', {'unit_id': f't1-plaintext-{c}', 'trial': 1, 'scenario': 'plaintext', 'candidate': c})",
+                "            req.bus.put_json(f'{pref}/driver/summary.json', {'stages': []})",
+                "            req.bus.put_bytes(f'{pref}/driver/intervals.jsonl', b'')",
+                "            req.bus.put_json(f'{pref}/host_raw.json', {})",
+                "        return SuperviseResult(ok=True, status='complete')",
+                "    def destroy(self, req):",
+                "        STARTED.write_text('in-destroy', encoding='utf-8')",
+                "        time.sleep(0.5)",
+                "        FINISHED.write_text('completed', encoding='utf-8')",
+                "        return DestroyResult(ok=True)",
+                "    def collect_diagnostics(self, req): return ()",
+                "def _unit_ok(u, *a, **k): return {'unit_id': u['unit_id'], 'trial': 1, 'scenario': 'plaintext', 'candidate': u['candidate'], 'series': {'t': [0.0], 'stage': [1], 'clients': [10], 'rps': [1.0], 'error_rate': [0.0], 'latency_ms': {'p50': [1.0], 'p90': [1.0], 'p95': [1.0], 'p99': [1.0], 'p999': [1.0]}, 'sut_cpu_pct': {'total': [1.0], 'user': [1.0], 'system': [0.0], 'softirq': [0.0]}, 'sut_container_cpu_pct': [1.0], 'sut_mem_mb': {'working_set': [1.0], 'rss': [1.0]}, 'sut_net_mbps': {'rx': [0.1], 'tx': [0.1]}, 'loadgen_cpu_pct': [1.0]}, 'stages': [{'stage': 1, 'rps': 1.0}], 'kpis': {'max_rps_within_slo': 1.0, 'peak_rps': 1.0, 'slo_stage': 1, 'peak_stage': 1, 'latency_ms_at_slo': {'p50': 1.0}, 'latency_ms_at_peak': {'p50': 1.0}, 'error_rate': 0.0, 'requests_total': 1, 'errors_total': 0, 'cpu_pct_at_slo': 1.0, 'cpu_pct_at_peak': 1.0, 'cpu_pct_max': 1.0, 'mem_mb_idle': 1.0, 'mem_mb_at_slo': 1.0, 'mem_mb_max': 1.0, 'rps_per_vcpu': 0.25, 'startup_ms': 1.0}, 'validity': {'ok': True, 'warnings': [], 'saturated': True, 'loadgen_cpu_pct_max': 1.0, 'throttled_s': 0.0, 'telemetry_complete': True, 'conformance_passed': True, 'sut_restarts': 0, 'oom_killed': False}}",
+                f"rc = execute_run(Path({str(repo)!r}), RunOptions(slug='demo-http', project='p1', yes=True, phase_infra=True, phase_run=True, phase_destroy=True, no_commit=True), provider_override=SlowDestroyProvider(), build_unit_fn=_unit_ok)",
+                "raise SystemExit(rc)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    child = subprocess.Popen(
+        [sys.executable, str(runner_script)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.monotonic() + 10.0
+    while not destroy_started.is_file():
+        assert time.monotonic() < deadline, f"Child never entered destroy: {child.communicate()}"
+        time.sleep(0.02)
+
+    child.send_signal(signal.SIGINT)
+    time.sleep(0.05)
+    child.send_signal(signal.SIGTERM)
+    _out, err = child.communicate(timeout=10.0)
+    assert child.returncode == 0, err
+    assert destroy_finished.read_text(encoding="utf-8") == "completed"
+    assert "Ignoring SIGINT during cleanup so destroy completes." in err
+
+
+def test_local_destroy_cleans_only_own_run_networks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log_file = tmp_path / "rt.log"
+    fake_rt = tmp_path / "podman"
+    rid = "20261204-031500-abc1234"
+    fake_rt.write_text(
+        "\n".join(
+            [
+                "#!/usr/bin/env bash",
+                f'echo "$@" >> "{log_file}"',
+                'if [[ "$1" == "ps" ]]; then exit 0; fi',
+                'if [[ "$1" == "network" && "$2" == "ls" ]]; then',
+                f'  printf "n-own\\tperfbench-{rid}-net\\n"',
+                '  printf "n-other\\tperfbench-20261204-000000-1111111-net\\n"',
+                '  printf "n-user\\tunrelated-net_default\\n"',
+                "  exit 0",
+                "fi",
+                'if [[ "$1" == "network" && "$2" == "inspect" ]]; then',
+                f'  printf "[{{\\"id\\":\\"n-own\\",\\"name\\":\\"perfbench-{rid}-net\\",\\"labels\\":{{\\"perfbench\\":\\"true\\",\\"perfbench.run\\":\\"{rid}\\"}}}}]\\n"',
+                "  exit 0",
+                "fi",
+                'if [[ "$1" == "network" && "$2" == "rm" ]]; then exit 0; fi',
+                "exit 0",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    os.chmod(fake_rt, 0o755)
+    monkeypatch.setenv("PERFBENCH_CONTAINER_RUNTIME", str(fake_rt))
+
+    res = LocalProvider().destroy(DestroyRequest(repo_root=tmp_path, run_id=rid, work_dir=tmp_path))
+    rt_calls = log_file.read_text(encoding="utf-8")
+    assert f"network rm perfbench-{rid}-net" in rt_calls
+    assert "1111111" not in rt_calls
+    assert "unrelated-net_default" not in rt_calls
+    assert res.ok is False
+    assert any(l.kind == "network" and l.name == f"perfbench-{rid}-net" for l in res.leftovers)

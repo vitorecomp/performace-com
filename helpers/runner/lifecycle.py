@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import signal
 import sys
@@ -12,18 +13,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TextIO
 
+from helpers.common.bus import Bus
 from helpers.common.errors import BenchError, ValidationError
 from helpers.common.ids import run_id as make_run_id
 from helpers.common.jsonio import read_json, write_json
 from helpers.common.log import setup_logging
 from helpers.runner.bundle import build_bundle, verify_smoke_record, write_smoke_record
+from helpers.runner.collect import collect_from_bus, download_bus_diagnostics
 from helpers.runner.env import RunSettings, require_project, resolve_run_settings
 from helpers.runner.git_ops import commit_registered_run, get_git_info
 from helpers.runner.local import LocalProvider
 from helpers.runner.manifest import load_benchmark_manifest, load_scenarios_manifest, resolve_job
+from helpers.runner.plan import BOOT_AND_BUILD_ALLOWANCE_S
 from helpers.runner.provider import (
     DestroyRequest,
     DestroyResult,
+    DiagnosticsRequest,
+    HostInstance,
     PreflightRequest,
     PreflightResult,
     Provider,
@@ -32,7 +38,7 @@ from helpers.runner.provider import (
     SuperviseRequest,
     SuperviseResult,
 )
-from helpers.runner.results import collect_from_bus, finalize_run_outputs, register
+from helpers.runner.results import finalize_run_outputs, register
 from helpers.runner.schema_utils import import_feature_module, open_runner_bus
 from helpers.runner.validate import run_validate
 
@@ -101,13 +107,19 @@ def format_gcp_confirmation(
     hosts = job.get("topology", {}).get("hosts", {})
     machines = ", ".join(f"{role}={info['machine_type']}" for role, info in hosts.items())
     zones_str = ", ".join(preflight.zones) if preflight.zones else "auto-discover"
+    allowance_s = float(preflight.notes.get("boot_and_build_allowance_s") or BOOT_AND_BUILD_ALLOWANCE_S)
+    allowance_min = allowance_s / 60.0
     if preflight.estimated_cost_usd is not None:
         cost_str = (
             f"${preflight.estimated_cost_usd:.4f} USD "
-            f"(snapshot: {preflight.pricing_snapshot or 'n/a'})"
+            f"(snapshot: {preflight.pricing_snapshot or 'n/a'}, "
+            f"incl. {allowance_min:.1f} min boot/build allowance)"
         )
     else:
-        cost_str = f"unavailable (snapshot: {preflight.pricing_snapshot or 'none'})"
+        cost_str = (
+            f"unavailable (snapshot: {preflight.pricing_snapshot or 'none'}, "
+            f"est. +{allowance_min:.1f} min boot/build allowance)"
+        )
     return "\n".join(
         [
             "=== GCP Benchmark Run Plan ===",
@@ -234,25 +246,104 @@ def _report_destroy_failure(
     return 0
 
 
-def _install_signal_handlers() -> tuple[Any, Any] | None:
+def _handled_signals() -> tuple[int, ...]:
+    sigs = [signal.SIGINT, signal.SIGTERM]
+    if hasattr(signal, "SIGHUP"):
+        sigs.append(signal.SIGHUP)
+    return tuple(sigs)
+
+
+def _install_signal_handlers() -> dict[int, Any] | None:
     if threading.current_thread() is not threading.main_thread():
         return None
-    prev_int = signal.getsignal(signal.SIGINT)
-    prev_term = signal.getsignal(signal.SIGTERM)
+    prev = {sig: signal.getsignal(sig) for sig in _handled_signals()}
 
     def _handler(signum: int, _frame: object) -> None:
         raise _InterruptedBySignal(signum)
 
-    signal.signal(signal.SIGINT, _handler)
-    signal.signal(signal.SIGTERM, _handler)
-    return prev_int, prev_term
+    for sig in prev:
+        signal.signal(sig, _handler)
+    return prev
 
 
-def _restore_signal_handlers(prev: tuple[Any, Any] | None) -> None:
+def _ignore_signals_during_destroy(err: TextIO) -> None:
+    if threading.current_thread() is not threading.main_thread():
+        return
+    notified = False
+
+    def _ignore(signum: int, _frame: object) -> None:
+        nonlocal notified
+        if not notified:
+            notified = True
+            try:
+                sig_name = signal.Signals(signum).name
+            except ValueError:
+                sig_name = str(signum)
+            try:
+                err.write(f"\nIgnoring {sig_name} during cleanup so destroy completes.\n")
+                err.flush()
+            except Exception:
+                pass
+
+    for sig in _handled_signals():
+        signal.signal(sig, _ignore)
+
+
+def _restore_signal_handlers(prev: dict[int, Any] | None) -> None:
     if prev is None or threading.current_thread() is not threading.main_thread():
         return
-    signal.signal(signal.SIGINT, prev[0])
-    signal.signal(signal.SIGTERM, prev[1])
+    for sig, handler in prev.items():
+        signal.signal(sig, handler)
+
+
+def _collect_pre_destroy_diagnostics(
+    *,
+    provider: Provider,
+    repo_root: Path,
+    run_id: str,
+    work_dir: Path,
+    bus: Bus | None,
+    project: str | None,
+    region: str | None,
+    zone: str | None,
+    provision: ProvisionResult | None,
+    hosts: dict[str, HostInstance],
+    log: logging.Logger,
+) -> None:
+    """Download bus diagnostic prefixes into work_dir/bus/ and call provider.collect_diagnostics."""
+    diag_bus = bus
+    if diag_bus is None and provision is not None and provision.bus_url:
+        try:
+            diag_bus = open_runner_bus(provision.bus_url, token_provider=provision.token_provider)
+        except Exception as exc:
+            log.warning("Pre-destroy bus open failed: %s", exc)
+    if diag_bus is not None:
+        download_bus_diagnostics(diag_bus, work_dir, log=log)
+
+    collect_fn = getattr(provider, "collect_diagnostics", None)
+    if not callable(collect_fn):
+        return
+    try:
+        params = list(inspect.signature(collect_fn).parameters.values())
+        if params and params[0].name == "work_dir":
+            collect_fn(work_dir, diag_bus, project=project, provision=provision, hosts=hosts)
+        else:
+            collect_fn(
+                DiagnosticsRequest(
+                    repo_root=repo_root,
+                    run_id=run_id,
+                    work_dir=work_dir,
+                    bus=diag_bus,
+                    project=project,
+                    region=region,
+                    zone=zone,
+                    provision=provision,
+                    hosts=hosts,
+                    log=log,
+                )
+            )
+    except Exception as exc:
+        log.warning("Pre-destroy diagnostics collection failed: %s", exc)
 
 
 def execute_run(
@@ -352,6 +443,7 @@ def execute_run(
     prov_res: ProvisionResult | None = None
     sup_res: SuperviseResult | None = None
     collected = None
+    bus: Bus | None = None
     provision_started = False
     interrupted_sig: int | None = None
     main_exc: BaseException | None = None
@@ -421,8 +513,8 @@ def execute_run(
                 provisioning=prov_res.provisioning,
             )
 
-            bundle_path, _ = build_bundle(repo_root, opts.slug, work_dir / "bundle.tar.gz")
             bus = open_runner_bus(prov_res.bus_url, token_provider=prov_res.token_provider)
+            bundle_path, _ = build_bundle(repo_root, opts.slug, work_dir / "bundle.tar.gz")
             bus.put_json("job.json", job)
             bus.put_file("bundle.tar.gz", bundle_path)
             bus.put_json(
@@ -487,6 +579,20 @@ def execute_run(
         main_exc = exc
     finally:
         if do_destroy and (provision_started or (not do_infra and opts.phase_destroy)):
+            _ignore_signals_during_destroy(err_stream)
+            _collect_pre_destroy_diagnostics(
+                provider=provider,
+                repo_root=repo_root,
+                run_id=rid,
+                work_dir=work_dir,
+                bus=bus,
+                project=project,
+                region=prov_res.region if prov_res else settings.region,
+                zone=(sup_res.zone if sup_res else None) or (prov_res.zone if prov_res else None),
+                provision=prov_res,
+                hosts=dict(sup_res.hosts) if (sup_res and sup_res.hosts) else {},
+                log=log,
+            )
             try:
                 destroy_res = provider.destroy(
                     DestroyRequest(

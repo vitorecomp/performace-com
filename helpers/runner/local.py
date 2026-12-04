@@ -15,11 +15,13 @@ from pathlib import Path
 from typing import Any
 
 from helpers.common import proc
+from helpers.common.bus import Bus
 from helpers.common.errors import BenchError
 from helpers.runner.bundle import unpack_bundle
 from helpers.runner.provider import (
     DestroyRequest,
     DestroyResult,
+    DiagnosticsRequest,
     HostInstance,
     LeftoverResource,
     PreflightRequest,
@@ -137,6 +139,68 @@ def _list_own_run_containers(runtime: str, run_id: str) -> list[tuple[str, str]]
             and labels.get("perfbench.run") == run_id
         ):
             verified.append((cid, raw_name))
+    return verified
+
+
+def _list_own_run_networks(runtime: str, run_id: str) -> list[tuple[str, str]]:
+    """Return [(network_id, name)] for container networks strictly owned by this run_id."""
+    res = proc.run(
+        [
+            runtime,
+            "network",
+            "ls",
+            "--filter",
+            "label=perfbench=true",
+            "--filter",
+            f"label=perfbench.run={run_id}",
+            "--format",
+            "{{.ID}}\t{{.Name}}",
+        ],
+        timeout_s=20.0,
+        check=False,
+    )
+    if res.returncode != 0:
+        return []
+
+    expected_prefix = f"perfbench-{run_id}-"
+    candidates: list[str] = []
+    for line in res.stdout.splitlines():
+        parts = line.split("\t", 1)
+        if len(parts) != 2:
+            continue
+        nid, name = parts[0].strip(), parts[1].strip()
+        if nid and name.startswith(expected_prefix):
+            candidates.append(name)
+    if not candidates:
+        return []
+
+    inspect_res = proc.run(
+        [runtime, "network", "inspect", *candidates],
+        timeout_s=20.0,
+        check=False,
+    )
+    if inspect_res.returncode != 0:
+        return []
+    try:
+        items = json.loads(inspect_res.stdout)
+    except json.JSONDecodeError:
+        return []
+
+    verified: list[tuple[str, str]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        raw_name = str(item.get("Name") or item.get("name") or "").lstrip("/")
+        nid = str(item.get("Id") or item.get("id") or raw_name)
+        labels = item.get("Labels") if isinstance(item.get("Labels"), dict) else item.get("labels")
+        if not isinstance(labels, dict):
+            labels = {}
+        if (
+            raw_name.startswith(expected_prefix)
+            and labels.get("perfbench") == "true"
+            and labels.get("perfbench.run") == run_id
+        ):
+            verified.append((nid, raw_name))
     return verified
 
 
@@ -331,6 +395,21 @@ class LocalProvider:
                     pass
             shutil.rmtree(bundle_tmp, ignore_errors=True)
 
+    def collect_diagnostics(
+        self,
+        req_or_work_dir: DiagnosticsRequest | Path,
+        bus: Bus | None = None,
+        *,
+        project: str | None = None,
+        provision: ProvisionResult | None = None,
+        hosts: dict[str, HostInstance] | None = None,
+    ) -> tuple[Path, ...]:
+        work_dir = req_or_work_dir.work_dir if hasattr(req_or_work_dir, "work_dir") else req_or_work_dir
+        logs_dir = work_dir / "logs"
+        if not logs_dir.is_dir():
+            return ()
+        return tuple(sorted(p for p in logs_dir.glob("agent-*.log") if p.is_file()))
+
     def destroy(self, req: DestroyRequest) -> DestroyResult:
         try:
             runtime = detect_container_runtime()
@@ -350,10 +429,24 @@ class LocalProvider:
                     f"{cname}: stop={stop_res.returncode}, rm={rm_res.returncode} ({rm_res.stderr.strip()})"
                 )
 
+        for _nid, nname in _list_own_run_networks(runtime, req.run_id):
+            nrm_res = proc.run([runtime, "network", "rm", nname], timeout_s=20.0, check=False)
+            if nrm_res.returncode == 0:
+                destroyed.append(f"network:{nname}")
+            else:
+                errors.append(f"network {nname}: rm={nrm_res.returncode} ({nrm_res.stderr.strip()})")
+
         remaining = _list_own_run_containers(runtime, req.run_id)
+        remaining_nets = _list_own_run_networks(runtime, req.run_id)
         leftovers = tuple(
-            LeftoverResource(kind="container", name=cname, location="local", detail=cid)
-            for cid, cname in remaining
+            [
+                LeftoverResource(kind="container", name=cname, location="local", detail=cid)
+                for cid, cname in remaining
+            ]
+            + [
+                LeftoverResource(kind="network", name=nname, location="local", detail=nid)
+                for nid, nname in remaining_nets
+            ]
         )
         ok = (not errors) and (not leftovers)
         return DestroyResult(

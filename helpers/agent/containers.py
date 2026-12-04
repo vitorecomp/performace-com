@@ -175,6 +175,7 @@ class ContainerRuntime:
         memory_mb: int | None = None,
         nofile: int | None = None,
         network: str = "bridge",
+        network_aliases: Sequence[str] | None = None,
         publish: dict[int, int] | None = None,
         mounts: Sequence[tuple[Path | str, str, bool]] | None = None,
         pid_mode: str | None = None,
@@ -200,6 +201,8 @@ class ContainerRuntime:
             args.append("--network=host")
         elif network not in ("bridge", "published", "default", ""):
             args.extend(["--network", network])
+        for alias in network_aliases or ():
+            args.extend(["--network-alias", alias])
         for cport, hport in sorted((publish or {}).items()):
             args.extend(["-p", f"127.0.0.1::{cport}" if hport == 0 else f"127.0.0.1:{hport}:{cport}"])
         for host_path, container_path, read_only in mounts or ():
@@ -233,6 +236,7 @@ class ContainerRuntime:
         memory_mb: int | None = None,
         nofile: int | None = None,
         network: str = "bridge",
+        network_aliases: Sequence[str] | None = None,
         publish: dict[int, int] | None = None,
         mounts: Sequence[tuple[Path | str, str, bool]] | None = None,
         pid_mode: str | None = None,
@@ -246,8 +250,8 @@ class ContainerRuntime:
         args = self._build_run_args(
             detach=True, cname=cname, image=image, command=command, entrypoint=entrypoint,
             env=env, cpus=cpus, memory_mb=memory_mb, nofile=nofile, network=network,
-            publish=publish, mounts=mounts, pid_mode=pid_mode, user=user, workdir=workdir,
-            labels=labels, extra_args=extra_args,
+            network_aliases=network_aliases, publish=publish, mounts=mounts, pid_mode=pid_mode,
+            user=user, workdir=workdir, labels=labels, extra_args=extra_args,
         )
         res = self._run(args, timeout_s=120.0, check=True)
         cid = res.stdout.strip().splitlines()[-1].strip() if res.stdout.strip() else cname
@@ -383,8 +387,86 @@ class ContainerRuntime:
             exit_code=info.exit_code, oom_killed=info.oom_killed, restarts=info.restarts, log_tail=tail
         )
 
+    def exec(
+        self,
+        container: str,
+        command: Sequence[str],
+        *,
+        env: dict[str, str] | None = None,
+        timeout_s: float = 60.0,
+    ) -> ForegroundResult:
+        """Execute `command` inside an owned running container."""
+        if not command:
+            raise ContainerError("exec() command must not be empty.")
+        info = self.inspect(container)
+        self._assert_owned(info)
+        args: list[str] = ["exec"]
+        for k, v in sorted((env or {}).items()):
+            args.extend(["-e", f"{k}={v}"])
+        args.append(info.container_id)
+        args.extend(command)
+        res = self._run(args, timeout_s=timeout_s, check=False)
+        if res.timed_out:
+            raise ContainerError(f"exec inside {info.name!r} timed out after {timeout_s}s")
+        return ForegroundResult(exit_code=res.returncode, stdout=res.stdout, stderr=res.stderr)
+
+    def ensure_network(self, name: str = "net") -> str:
+        """Ensure an own-run bridge network exists with perfbench ownership labels."""
+        net_name = self.container_name(name)
+        insp = self._run(["network", "inspect", net_name], timeout_s=15.0, check=False)
+        if insp.returncode != 0:
+            args = ["network", "create"]
+            for k, v in sorted({"perfbench": "true", "perfbench.run": self.run_id}.items()):
+                args.extend(["--label", f"{k}={v}"])
+            args.append(net_name)
+            self._run(args, timeout_s=30.0, check=True)
+        return net_name
+
+    def remove_own_networks(self) -> list[str]:
+        """Remove ONLY container networks carrying this run's ownership labels and prefix."""
+        res = self._run(
+            [
+                "network",
+                "ls",
+                "-q",
+                "--filter",
+                "label=perfbench=true",
+                "--filter",
+                f"label=perfbench.run={self.run_id}",
+            ],
+            timeout_s=20.0,
+            check=False,
+        )
+        if res.returncode != 0:
+            return []
+        prefix = f"perfbench-{self.run_id}-"
+        removed: list[str] = []
+        for line in res.stdout.splitlines():
+            net_ref = line.strip()
+            if not net_ref:
+                continue
+            insp = self._run(["network", "inspect", net_ref], timeout_s=15.0, check=False)
+            if insp.returncode != 0:
+                continue
+            try:
+                items = json.loads(insp.stdout)
+                raw = items[0] if isinstance(items, list) and items else {}
+            except (ValueError, TypeError):
+                continue
+            name = str(raw.get("Name") or raw.get("name") or "")
+            labels = raw.get("Labels") or raw.get("labels") or {}
+            if (
+                name.startswith(prefix)
+                and labels.get("perfbench") == "true"
+                and labels.get("perfbench.run") == self.run_id
+            ):
+                rm_res = self._run(["network", "rm", name], timeout_s=20.0, check=False)
+                if rm_res.returncode == 0:
+                    removed.append(name)
+        return removed
+
     def cleanup_run(self) -> list[str]:
-        """Stop and remove ONLY containers carrying this run's (and role's) ownership labels."""
+        """Stop and remove ONLY containers (and, if unscoped, networks) for this run."""
         ps_args = [
             "ps",
             "-a",
@@ -397,19 +479,20 @@ class ContainerRuntime:
         if self.role is not None:
             ps_args.extend(["--filter", f"label=perfbench.role={self.role}"])
         res = self._run(ps_args, timeout_s=30.0, check=False)
-        if res.returncode != 0:
-            return []
         removed: list[str] = []
-        for line in res.stdout.splitlines():
-            cid = line.strip()
-            if not cid:
-                continue
-            info = self._inspect_or_none(cid)
-            if info is None:
-                continue
-            if not self._is_owned(info):
-                self._log.warning("Skipping container %r (%s): ownership check failed", info.name, cid)
-                continue
-            self.stop_and_remove(info.container_id, timeout_s=5, ignore_missing=True)
-            removed.append(info.name)
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                cid = line.strip()
+                if not cid:
+                    continue
+                info = self._inspect_or_none(cid)
+                if info is None:
+                    continue
+                if not self._is_owned(info):
+                    self._log.warning("Skipping container %r (%s): ownership check failed", info.name, cid)
+                    continue
+                self.stop_and_remove(info.container_id, timeout_s=5, ignore_missing=True)
+                removed.append(info.name)
+        if self.role is None:
+            self.remove_own_networks()
         return removed

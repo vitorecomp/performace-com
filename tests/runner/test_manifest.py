@@ -264,3 +264,141 @@ def test_scenarios_validation_rejections_and_filters(tmp_path: Path) -> None:
     sm_ok = load_scenarios_manifest(bdir / "workload" / "scenarios.yaml", benchmark_dir=bdir)
     with pytest.raises(BenchError):
         resolve_job(bm, sm_ok, run_id="20261204-031500-abc1234", provider="local", candidate_filter=["nope"], images={})
+
+
+def test_vm_tier_native_k6_custom_and_plan_boot_allowance(tmp_path: Path) -> None:
+    from helpers.runner.plan import BOOT_AND_BUILD_ALLOWANCE_S, build_plan, format_plan
+
+    slug = "tier-native-mix"
+    bdir = tmp_path / "benchmarks" / slug
+    (bdir / "workload").mkdir(parents=True)
+    (bdir / "workload" / "payload.json").write_text('{"ping":1}', encoding="utf-8")
+    (bdir / "sut" / "c1").mkdir(parents=True)
+    (bdir / "sut" / "c2").mkdir(parents=True)
+    (bdir / "workload" / "k6-main.js").write_text("export default function() {}\n", encoding="utf-8")
+
+    bench_dict = _base_benchmark_dict(slug=slug)
+    bench_dict["topology"] = {
+        "kind": "vm-tier",
+        "arch": "amd64",
+        "hosts": {
+            "sut": {"machine_type": "c4-standard-4"},
+            "loadgen": {"machine_type": "c4-standard-16"},
+            "dependency": {"machine_type": "c4-standard-4"},
+        },
+    }
+    bench_dict["sut"]["execution"] = "native"
+    bench_dict["candidates"] = [
+        {
+            "name": "cand-a",
+            "display_name": "Cand A",
+            "language": "Rust",
+            "language_version": "1.83.0",
+            "framework": "actix",
+            "framework_version": "4.9.0",
+            "source": "sut/c1",
+        },
+        {
+            "name": "cand-b",
+            "display_name": "Cand B",
+            "language": "Go",
+            "language_version": "1.23.0",
+            "framework": "stdlib",
+            "framework_version": "1.23.0",
+            "source": "sut/c2",
+        },
+    ]
+    bench_dict["dependencies"] = [
+        {
+            "name": "postgres",
+            "image": "postgres:16-alpine@sha256:" + ("c" * 64),
+            "port": 5432,
+            "env": {"POSTGRES_PASSWORD": "bench"},
+            "readiness": {"tcp": {"port": 5432, "timeout_s": 30}},
+            "reset": {"command": ["pg_isready"]},
+        }
+    ]
+    bench_dict["parity"][0] = {"id": "build", "aspect": "Build", "values": {"cand-a": "a", "cand-b": "b"}}
+    _write_yaml(bdir / "benchmark.yaml", bench_dict)
+
+    scen_dict = {
+        "schema_version": 1,
+        "defaults": {
+            "driver": "k6",
+            "interval_s": 2,
+            "settle_s": 3,
+            "think_time_ms": 0,
+            "think_time_jitter": 0.0,
+            "request_timeout_ms": 1000,
+            "idle_sample_s": 5,
+            "cooldown_s": 5,
+            "warmup": {"clients": 10, "duration_s": 5},
+            "slo": {"p99_ms": 100, "max_error_rate": 0.001},
+        },
+        "scenarios": [
+            {
+                "name": "k6-read",
+                "title": "k6 Read",
+                "description": "k6 scenario",
+                "script": "workload/k6-main.js",
+                "stages": [{"clients": 50, "duration_s": 10}],
+            },
+            {
+                "name": "custom-ws",
+                "title": "Custom Driver",
+                "description": "custom container driver",
+                "driver": "custom",
+                "image": "ghcr.io/example/custom-drv:1.0@sha256:" + ("d" * 64),
+                "command": ["./drv", "--run"],
+                "stages": [{"clients": 25, "duration_s": 10}],
+            },
+        ],
+        "profiles": {
+            "smoke": {
+                "defaults": {"idle_sample_s": 2, "cooldown_s": 2, "warmup": {"clients": 4, "duration_s": 2}},
+                "stages": [{"clients": 10, "duration_s": 7}],
+            }
+        },
+    }
+    _write_yaml(bdir / "workload" / "scenarios.yaml", scen_dict)
+
+    pdir = tmp_path / "helpers" / "infra" / "pricing"
+    pdir.mkdir(parents=True)
+    import json
+    (pdir / "gcp-2026-12-03.json").write_text(
+        json.dumps(
+            {
+                "regions": {
+                    "us-central1": {
+                        "c4-standard-4": {"on_demand": 0.2, "spot": 0.06},
+                        "c4-standard-16": {"on_demand": 0.8, "spot": 0.24},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    bm = load_benchmark_manifest(bdir / "benchmark.yaml")
+    sm = load_scenarios_manifest(bdir / "workload" / "scenarios.yaml", benchmark_dir=bdir)
+    job = resolve_job(bm, sm, run_id="20261204-031500-abc1234", provider="gcp", images={})
+    assert job["topology"]["kind"] == "vm-tier"
+    assert len(job["dependencies"]) == 1
+    assert job["candidates"][0]["build"] == {
+        "context": f"benchmarks/{slug}/sut/c1",
+        "dockerfile": None,
+        "build_script": "build.sh",
+        "run_script": "run.sh",
+    }
+    assert job["scenarios"][0]["driver"] == "k6"
+    assert job["scenarios"][0]["script"] == "workload/k6-main.js"
+    assert job["scenarios"][1]["driver"] == "custom"
+    assert job["scenarios"][1]["command"] == ["./drv", "--run"]
+
+    plan = build_plan(tmp_path, slug, trials=1)
+    assert plan["boot_and_build_allowance_s"] == BOOT_AND_BUILD_ALLOWANCE_S == 300.0
+    assert plan["estimated_total_duration_s"] == plan["estimated_load_duration_s"] + 300.0
+    assert set(plan["pricing"]["hourly_usd_by_role"]) == {"sut", "loadgen", "dependency"}
+    text = format_plan(plan)
+    assert "300s (5.0 min) boot/build allowance" in text
+    assert "incl. 5.0 min boot/build allowance" in text

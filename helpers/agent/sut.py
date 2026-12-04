@@ -10,7 +10,6 @@ from pathlib import Path
 import time
 from typing import Any, Callable
 
-from helpers.common.bus import Bus
 from helpers.agent.common import (
     AgentFatalError,
     AgentLog,
@@ -24,6 +23,9 @@ from helpers.agent.common import (
 )
 from helpers.agent.containers import ContainerError, ContainerHandle, ContainerRuntime
 from helpers.agent.host import GCP_NOFILE_LIMIT
+from helpers.agent.native import NativeHandle
+from helpers.common.bus import Bus
+from helpers.common.errors import BusTimeout
 
 
 @dataclass(frozen=True)
@@ -42,8 +44,9 @@ class SutConfig:
 class _ActiveCandidate:
     unit_id: str
     candidate: str
-    handle: ContainerHandle
     port: int
+    container_handle: ContainerHandle | None = None
+    native_handle: NativeHandle | None = None
 
 
 def _resolve_context_dir(bundle_root: Path, raw_context: str) -> Path:
@@ -77,8 +80,8 @@ def _probe_http_once(port: int, path: str, timeout_s: float = 1.0) -> int | None
 
 
 def _wait_for_readiness(
-    runtime: ContainerRuntime,
-    handle: ContainerHandle,
+    check_running: Callable[[], tuple[bool, int, bool]],
+    label: str,
     *,
     port: int,
     path: str,
@@ -95,32 +98,88 @@ def _wait_for_readiness(
             return (config.monotonic_fn() - start_monotonic) * 1000.0
         polls += 1
         if polls == 1 or polls % 10 == 0:
-            info = runtime.inspect(handle.container_id)
-            if not info.running:
+            running, exit_code, oom_killed = check_running()
+            if not running:
                 raise ContainerError(
-                    f"Candidate container {handle.name!r} exited early with code {info.exit_code} (oom_killed={info.oom_killed})"
+                    f"Candidate {label!r} exited early with code {exit_code} (oom_killed={oom_killed})"
                 )
         if config.monotonic_fn() >= deadline:
             raise ContainerError(
-                f"Candidate {handle.name!r} failed readiness GET {path} == {expected_status} on 127.0.0.1:{port} within {timeout_s}s"
+                f"Candidate {label!r} failed readiness GET {path} == {expected_status} on 127.0.0.1:{port} within {timeout_s}s"
             )
         config.sleep_fn(config.readiness_poll_s)
+
+
+def _wait_for_dep_ready(
+    bus: Bus,
+    epoch: int,
+    hb: HeartbeatWriter,
+    config: SutConfig,
+    timeout_s: float,
+) -> dict[str, Any]:
+    key = f"dependency/ready-e{epoch}.json"
+    deadline = config.monotonic_fn() + timeout_s
+    while True:
+        check_epoch_and_failure(bus, epoch)
+        obj = bus.get_json(key)
+        if isinstance(obj, dict):
+            return obj
+        hb.maybe_beat("wait-dependency")
+        if config.monotonic_fn() >= deadline:
+            raise BusTimeout(f"Timed out after {timeout_s}s waiting for {key}")
+        config.sleep_fn(config.idle_poll_s)
+
+
+def _build_dependency_env(
+    dep_ready: dict[str, Any],
+    *,
+    execution: str,
+    net_mode: str,
+) -> tuple[dict[str, str], str | None]:
+    env: dict[str, str] = {}
+    for dep_name, info in sorted((dep_ready.get("services") or {}).items()):
+        key = str(dep_name).upper().replace("-", "_")
+        if execution == "container" and net_mode == "published":
+            host = str(info.get("container_host") or info["host"])
+            port = str(info.get("container_port") or info["port"])
+        else:
+            host = str(info["host"])
+            port = str(info["port"])
+        env[f"PERFBENCH_DEP_{key}_HOST"] = host
+        env[f"PERFBENCH_DEP_{key}_PORT"] = port
+    dep_network = str(dep_ready["network"]) if dep_ready.get("network") else None
+    return env, dep_network
 
 
 def _build_or_pull_candidates(
     job: dict[str, Any],
     *,
+    execution: str,
     provider: str,
     runtime: ContainerRuntime,
+    services: AgentServices,
     bundle_root: Path,
+    sut_env: dict[str, str],
     hb: HeartbeatWriter,
+    log: Any,
 ) -> dict[str, dict[str, Any]]:
     slug = str(job["benchmark"]["slug"])
     ready: dict[str, dict[str, Any]] = {}
     for cand in job["candidates"]:
         name = str(cand["name"])
         hb.maybe_beat("build", detail=name, force=True)
-        if cand.get("image"):
+        if execution == "native":
+            build_cfg = cand.get("build") or {}
+            ctx_dir = _resolve_context_dir(bundle_root, str(build_cfg["context"]))
+            build_script = str(build_cfg.get("build_script") or "build.sh")
+            merged = {**sut_env, **{str(k): str(v) for k, v in (cand.get("env") or {}).items()}}
+            res = services.build_native(ctx_dir, candidate=name, build_script=build_script, env=merged, log=log)
+            ready[name] = {
+                "image": res.image,
+                "image_size_bytes": res.image_size_bytes,
+                "build_seconds": round(res.build_seconds, 3),
+            }
+        elif cand.get("image"):
             pull_res = runtime.pull(str(cand["image"]), if_missing=(provider == "local"))
             ready[name] = {
                 "image": pull_res.image,
@@ -142,6 +201,13 @@ def _build_or_pull_candidates(
     return ready
 
 
+def _stop_active(active: _ActiveCandidate, rt: ContainerRuntime, svc: AgentServices, *, ignore_missing: bool = False):
+    if active.native_handle is not None:
+        return svc.stop_native_unit(active.native_handle)
+    assert active.container_handle is not None
+    return rt.stop_and_remove(active.container_handle.container_id, ignore_missing=ignore_missing)
+
+
 def run_sut(
     bus: Bus,
     *,
@@ -153,12 +219,15 @@ def run_sut(
     services: AgentServices | None = None,
     config: SutConfig | None = None,
 ) -> int:
-    """Execute the contract 7.1 SUT lifecycle for the given epoch."""
+    """Execute the contract 7.1 SUT lifecycle (container or native) for the given epoch."""
     cfg = config or SutConfig()
     svc = services or default_services()
     epoch = int(epoch_doc["epoch"])
     run_id = str(job["run_id"])
     provider = str(job["provider"])
+    sut_cfg = job["sut"]
+    execution = str(sut_cfg.get("execution") or "container")
+    sut_env = {str(k): str(v) for k, v in (sut_cfg.get("env") or {}).items()}
     net_cfg = job.get("network") or {}
     net_mode = str(net_cfg.get("mode") or ("host" if provider == "gcp" else "published"))
     ports_cfg = net_cfg.get("ports") or {}
@@ -167,12 +236,7 @@ def run_sut(
 
     agent_log = AgentLog(bus, role="sut", epoch=epoch, log_path=work_dir / f"sut-e{epoch}.log")
     hb = HeartbeatWriter(
-        bus,
-        role="sut",
-        epoch=epoch,
-        interval_s=cfg.heartbeat_s,
-        monotonic_fn=cfg.monotonic_fn,
-        logger=agent_log.logger,
+        bus, role="sut", epoch=epoch, interval_s=cfg.heartbeat_s, monotonic_fn=cfg.monotonic_fn, logger=agent_log.logger
     )
     rt = runtime or ContainerRuntime(run_id, role="sut", log=agent_log.logger)
 
@@ -190,6 +254,7 @@ def run_sut(
         agent_log.upload()
 
     try:
+        hb.start()
         enter_phase("prepare-host")
         host_tuning = svc.prepare_host(provider, log=agent_log.logger)
         facts = svc.collect_host_facts(provider, rt.version(), host_tuning)
@@ -199,12 +264,7 @@ def run_sut(
         pointer_path.unlink(missing_ok=True)
         ne_port = 0 if net_mode == "published" else int(ports_cfg.get("node_exporter", 9100))
         ne_handle = svc.start_node_exporter(
-            run_id=run_id,
-            role="sut",
-            port=ne_port,
-            provider=provider,
-            image=images.get("node_exporter"),
-            runtime=rt,
+            run_id=run_id, role="sut", port=ne_port, provider=provider, image=images.get("node_exporter"), runtime=rt
         )
         cg_port = 0 if net_mode == "published" else int(ports_cfg.get("cgroup_exporter", 9101))
         cg_host = "127.0.0.1" if net_mode == "published" else "0.0.0.0"
@@ -212,7 +272,17 @@ def run_sut(
 
         enter_phase("build")
         candidates_by_name = {str(c["name"]): c for c in job["candidates"]}
-        built = _build_or_pull_candidates(job, provider=provider, runtime=rt, bundle_root=bundle_root, hb=hb)
+        built = _build_or_pull_candidates(
+            job, execution=execution, provider=provider, runtime=rt, services=svc,
+            bundle_root=bundle_root, sut_env=sut_env, hb=hb, log=agent_log.logger,
+        )
+
+        dep_env: dict[str, str] = {}
+        dep_network: str | None = None
+        if job.get("dependencies"):
+            enter_phase("wait-dependency")
+            dep_ready = _wait_for_dep_ready(bus, epoch, hb, cfg, float(limits.get("run_timeout_s", 5400)))
+            dep_env, dep_network = _build_dependency_env(dep_ready, execution=execution, net_mode=net_mode)
 
         ready_payload = {
             "epoch": epoch,
@@ -224,11 +294,9 @@ def run_sut(
         bus.put_json(f"sut/ready-e{epoch}.json", ready_payload)
 
         enter_phase("serve")
-        sut_cfg = job["sut"]
         sut_port = int(sut_cfg["port"])
         resources = sut_cfg.get("resources") or {}
         readiness = sut_cfg.get("readiness") or {}
-        sut_env = {str(k): str(v) for k, v in (sut_cfg.get("env") or {}).items()}
         run_deadline = cfg.monotonic_fn() + float(limits.get("run_timeout_s", 5400))
 
         seq = 1
@@ -256,77 +324,109 @@ def run_sut(
                 unit_id = str(cmd["unit_id"])
                 if active is not None:
                     msg = f"Cannot start {unit_id}: candidate {active.unit_id} is still running"
+                    write_failed_status(bus, role="sut", epoch=epoch, phase="serve", error=msg, log_tail=agent_log.tail())
                     bus.put_json(f"ack/e{epoch}/{seq:06d}.json", {"seq": seq, "ok": False, "error": msg})
                     raise AgentFatalError(msg, phase="serve")
                 if cand_name not in candidates_by_name or cand_name not in built:
                     msg = f"Unknown candidate {cand_name!r}"
+                    write_failed_status(bus, role="sut", epoch=epoch, phase="serve", error=msg, log_tail=agent_log.tail())
                     bus.put_json(f"ack/e{epoch}/{seq:06d}.json", {"seq": seq, "ok": False, "error": msg})
                     raise AgentFatalError(msg, phase="serve")
 
                 cand_cfg = candidates_by_name[cand_name]
-                merged_env = {**sut_env, **{str(k): str(v) for k, v in (cand_cfg.get("env") or {}).items()}}
+                merged_env = {**dep_env, **sut_env, **{str(k): str(v) for k, v in (cand_cfg.get("env") or {}).items()}}
                 svc.drop_page_cache(provider)
 
                 t_start = cfg.monotonic_fn()
-                handle: ContainerHandle | None = None
+                c_handle: ContainerHandle | None = None
+                n_handle: NativeHandle | None = None
+                cg_path: str | None = None
                 try:
-                    handle = rt.run_detached(
-                        str(built[cand_name]["image"]),
-                        name=f"sut-e{epoch}-{unit_id}",
-                        env=merged_env,
-                        cpus=float(resources["cpus"]) if resources.get("cpus") is not None else None,
-                        memory_mb=int(resources["memory_mb"]) if resources.get("memory_mb") is not None else None,
-                        nofile=GCP_NOFILE_LIMIT,
-                        network="host" if net_mode == "host" else "bridge",
-                        publish=None if net_mode == "host" else {sut_port: 0},
-                    )
-                    if handle.pid <= 0:
-                        info = rt.inspect(handle.container_id)
-                        if not info.running:
-                            raise ContainerError(
-                                f"Candidate container {handle.name!r} exited early with code {info.exit_code} "
-                                f"(oom_killed={info.oom_killed})"
-                            )
-                    if net_mode == "host":
-                        target_port = sut_port
+                    cpus = float(resources["cpus"]) if resources.get("cpus") is not None else None
+                    mem_mb = int(resources["memory_mb"]) if resources.get("memory_mb") is not None else None
+                    if execution == "native":
+                        build_cfg = cand_cfg.get("build") or {}
+                        ctx_dir = _resolve_context_dir(bundle_root, str(build_cfg["context"]))
+                        run_script = str(build_cfg.get("run_script") or "run.sh")
+                        target_port = sut_port if net_mode == "host" else svc.alloc_free_port()
+                        n_handle = svc.start_native_unit(
+                            ctx_dir, run_id=run_id, name=f"sut-e{epoch}-{unit_id}", port=target_port,
+                            work_dir=work_dir, run_script=run_script, env=merged_env, cpus=cpus,
+                            memory_mb=mem_mb, nofile=GCP_NOFILE_LIMIT, log=agent_log.logger,
+                        )
+                        cg_path = n_handle.cgroup_path
+                        if cg_path:
+                            _write_pointer_atomic(pointer_path, cand_name, cg_path)
+
+                        def _check_native() -> tuple[bool, int, bool]:
+                            ni = svc.inspect_native(n_handle.unit_name, log=agent_log.logger)
+                            return ni.running, ni.exit_code, ni.oom_killed
+
+                        startup_ms = _wait_for_readiness(
+                            _check_native, n_handle.unit_name, port=target_port,
+                            path=str(readiness.get("path", "/")), expected_status=int(readiness.get("status", 200)),
+                            timeout_s=float(readiness.get("timeout_s", 60)), start_monotonic=t_start, config=cfg,
+                        )
                     else:
-                        if sut_port not in handle.ports:
-                            raise ContainerError(
-                                f"Container {handle.name!r} did not publish port {sut_port}; got ports={handle.ports}"
-                            )
-                        target_port = int(handle.ports[sut_port])
-                    if handle.cgroup_path:
-                        _write_pointer_atomic(pointer_path, cand_name, handle.cgroup_path)
-                    startup_ms = _wait_for_readiness(
-                        rt,
-                        handle,
-                        port=target_port,
-                        path=str(readiness.get("path", "/")),
-                        expected_status=int(readiness.get("status", 200)),
-                        timeout_s=float(readiness.get("timeout_s", 60)),
-                        start_monotonic=t_start,
-                        config=cfg,
-                    )
+                        net_arg = "host" if net_mode == "host" else (dep_network or "bridge")
+                        c_handle = rt.run_detached(
+                            str(built[cand_name]["image"]), name=f"sut-e{epoch}-{unit_id}", env=merged_env,
+                            cpus=cpus, memory_mb=mem_mb, nofile=GCP_NOFILE_LIMIT, network=net_arg,
+                            publish=None if net_mode == "host" else {sut_port: 0},
+                        )
+                        if c_handle.pid <= 0:
+                            info = rt.inspect(c_handle.container_id)
+                            if not info.running:
+                                raise ContainerError(
+                                    f"Candidate container {c_handle.name!r} exited early with code {info.exit_code} "
+                                    f"(oom_killed={info.oom_killed})"
+                                )
+                        if net_mode == "host":
+                            target_port = sut_port
+                        else:
+                            if sut_port not in c_handle.ports:
+                                raise ContainerError(
+                                    f"Container {c_handle.name!r} did not publish port {sut_port}; got ports={c_handle.ports}"
+                                )
+                            target_port = int(c_handle.ports[sut_port])
+                        cg_path = c_handle.cgroup_path
+                        if cg_path:
+                            _write_pointer_atomic(pointer_path, cand_name, cg_path)
+
+                        def _check_container() -> tuple[bool, int, bool]:
+                            ci = rt.inspect(c_handle.container_id)
+                            return ci.running, ci.exit_code, ci.oom_killed
+
+                        startup_ms = _wait_for_readiness(
+                            _check_container, c_handle.name, port=target_port,
+                            path=str(readiness.get("path", "/")), expected_status=int(readiness.get("status", 200)),
+                            timeout_s=float(readiness.get("timeout_s", 60)), start_monotonic=t_start, config=cfg,
+                        )
                 except Exception as exc:
                     pointer_path.unlink(missing_ok=True)
                     tail = ""
-                    if handle is not None:
-                        stop_res = rt.stop_and_remove(handle.container_id, ignore_missing=True)
+                    if n_handle is not None:
+                        tail = svc.stop_native_unit(n_handle, log=agent_log.logger).log_tail
+                    elif c_handle is not None:
+                        stop_res = rt.stop_and_remove(c_handle.container_id, ignore_missing=True)
                         tail = stop_res.log_tail if stop_res else ""
+                    err_msg = f"SUT start failed for {unit_id}: {exc}"
+                    write_failed_status(
+                        bus, role="sut", epoch=epoch, phase="serve", error=err_msg, log_tail=tail or agent_log.tail()
+                    )
                     bus.put_json(
                         f"ack/e{epoch}/{seq:06d}.json",
                         {"seq": seq, "ok": False, "error": str(exc), "log_tail": tail},
                     )
-                    raise AgentFatalError(f"SUT start failed for {unit_id}: {exc}", phase="serve", log_tail=tail) from exc
+                    raise AgentFatalError(err_msg, phase="serve", log_tail=tail) from exc
 
-                active = _ActiveCandidate(unit_id=unit_id, candidate=cand_name, handle=handle, port=target_port)
+                active = _ActiveCandidate(
+                    unit_id=unit_id, candidate=cand_name, port=target_port,
+                    container_handle=c_handle, native_handle=n_handle,
+                )
                 ack: dict[str, Any] = {
-                    "seq": seq,
-                    "ok": True,
-                    "error": None,
-                    "started_at": utc_now_iso(),
-                    "startup_ms": round(startup_ms, 3),
-                    "cgroup": handle.cgroup_path,
+                    "seq": seq, "ok": True, "error": None, "started_at": utc_now_iso(),
+                    "startup_ms": round(startup_ms, 3), "cgroup": cg_path,
                 }
                 if net_mode == "published":
                     ack["port"] = target_port
@@ -337,22 +437,18 @@ def run_sut(
                 unit_id = str(cmd.get("unit_id") or "")
                 if active is None or active.unit_id != unit_id:
                     msg = f"Stop requested for {unit_id!r}, active={active.unit_id if active else None!r}"
+                    write_failed_status(bus, role="sut", epoch=epoch, phase="serve", error=msg, log_tail=agent_log.tail())
                     bus.put_json(f"ack/e{epoch}/{seq:06d}.json", {"seq": seq, "ok": False, "error": msg})
                     raise AgentFatalError(msg, phase="serve")
                 pointer_path.unlink(missing_ok=True)
-                stop_res = rt.stop_and_remove(active.handle.container_id)
-                assert stop_res is not None
+                stop_res = _stop_active(active, rt, svc)
                 active = None
                 bus.put_json(
                     f"ack/e{epoch}/{seq:06d}.json",
                     {
-                        "seq": seq,
-                        "ok": True,
-                        "error": None,
-                        "exit_code": stop_res.exit_code,
-                        "oom_killed": stop_res.oom_killed,
-                        "restarts": stop_res.restarts,
-                        "log_tail": stop_res.log_tail,
+                        "seq": seq, "ok": True, "error": None,
+                        "exit_code": stop_res.exit_code, "oom_killed": stop_res.oom_killed,
+                        "restarts": stop_res.restarts, "log_tail": stop_res.log_tail,
                     },
                 )
                 seq += 1
@@ -361,7 +457,7 @@ def run_sut(
                 enter_phase("shutdown")
                 pointer_path.unlink(missing_ok=True)
                 if active is not None:
-                    rt.stop_and_remove(active.handle.container_id, ignore_missing=True)
+                    _stop_active(active, rt, svc, ignore_missing=True)
                     active = None
                 if cg_handle is not None:
                     svc.stop_cgroup_exporter(cg_handle)
@@ -375,6 +471,7 @@ def run_sut(
 
             else:
                 msg = f"Unknown command verb {verb!r}"
+                write_failed_status(bus, role="sut", epoch=epoch, phase="serve", error=msg, log_tail=agent_log.tail())
                 bus.put_json(f"ack/e{epoch}/{seq:06d}.json", {"seq": seq, "ok": False, "error": msg})
                 raise AgentFatalError(msg, phase="serve")
 
@@ -384,18 +481,18 @@ def run_sut(
     except AgentFatalError as exc:
         err_phase = exc.phase or phase
         agent_log.logger.error("Fatal error in phase %s: %s", err_phase, exc)
-        tail = exc.log_tail or agent_log.tail()
-        write_failed_status(bus, role="sut", epoch=epoch, phase=err_phase, error=str(exc), log_tail=tail)
+        write_failed_status(bus, role="sut", epoch=epoch, phase=err_phase, error=str(exc), log_tail=exc.log_tail or agent_log.tail())
         return 1
     except Exception as exc:
         agent_log.logger.exception("Unhandled error in phase %s: %s", phase, exc)
         write_failed_status(bus, role="sut", epoch=epoch, phase=phase, error=str(exc), log_tail=agent_log.tail())
         return 1
     finally:
+        hb.stop()
         pointer_path.unlink(missing_ok=True)
         if active is not None:
             try:
-                rt.stop_and_remove(active.handle.container_id, ignore_missing=True)
+                _stop_active(active, rt, svc, ignore_missing=True)
             except Exception:
                 pass
         if cg_handle is not None:

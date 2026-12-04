@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 from dataclasses import asdict, dataclass
+import errno
 import hashlib
 import http.client
 import json
@@ -95,6 +96,24 @@ def _decode_request_body(request: dict[str, Any]) -> bytes | None:
     return None
 
 
+def _is_tcp_timeout(exc: BaseException) -> bool:
+    if isinstance(exc, TimeoutError):
+        return True
+    if isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.ETIMEDOUT:
+        return True
+    return "timed out" in str(exc).lower()
+
+
+def _format_request_error(host: str, port: int, exc: BaseException, *, run_id: str | None = None) -> str:
+    if _is_tcp_timeout(exc):
+        fw_rule = f"perfbench-{run_id}-loadgen-to-sut" if run_id else "perfbench-<run_id>-loadgen-to-sut"
+        return (
+            f"TCP timeout connecting to SUT {host}:{port} "
+            f"(network path is blocked; check firewall rule {fw_rule}): {exc}"
+        )
+    return f"request failed: {exc}"
+
+
 def _send_http(
     host: str,
     port: int,
@@ -120,6 +139,8 @@ def _send_http(
             return resp.status, resp_headers, resp_body
         except (ConnectionRefusedError, TimeoutError, http.client.HTTPException, OSError) as exc:
             last_exc = exc
+            if _is_tcp_timeout(exc):
+                raise
             if attempt + 1 < connect_retries:
                 time.sleep(retry_delay_s)
         finally:
@@ -199,6 +220,7 @@ def run_conformance(
     *,
     scenario_request: dict[str, Any] | None = None,
     timeout_s: float = 10.0,
+    run_id: str | None = None,
 ) -> tuple[ConformanceReport, ResponseSample | None]:
     """Execute all conformance checks against `host:port` and optionally probe `scenario_request`."""
     results: list[ConformanceCheckResult] = []
@@ -227,7 +249,7 @@ def run_conformance(
                 )
             )
         except Exception as exc:
-            err = f"request failed: {exc}"
+            err = _format_request_error(host, port, exc, run_id=run_id)
             errors.append(f"{name}: {err}")
             results.append(
                 ConformanceCheckResult(
@@ -247,7 +269,7 @@ def run_conformance(
             sample = probe_request(host, port, scenario_request, timeout_s=timeout_s)
         except Exception as exc:
             all_ok = False
-            errors.append(f"scenario probe failed: {exc}")
+            errors.append(f"scenario probe failed: {_format_request_error(host, port, exc, run_id=run_id)}")
 
     report = ConformanceReport(
         ok=all_ok,

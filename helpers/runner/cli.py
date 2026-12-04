@@ -11,12 +11,18 @@ from typing import Any
 from helpers.common.errors import BenchError
 from helpers.common.jsonio import dumps_json, read_json
 from helpers.common.log import setup_logging
+from helpers.runner.collect import (
+    download_run_raw_files,
+    has_complete_collected_cache,
+    normalize_collected_run,
+)
 from helpers.runner.env import require_project, resolve_run_settings
+from helpers.runner.git_ops import commit_registered_run
 from helpers.runner.lifecycle import RunOptions, execute_run, load_gcp_provider
 from helpers.runner.local import LocalProvider
 from helpers.runner.plan import build_plan, format_plan
 from helpers.runner.provider import DestroyRequest
-from helpers.runner.results import collect_from_bus, finalize_run_outputs, register
+from helpers.runner.results import finalize_run_outputs, register
 from helpers.runner.scaffold import scaffold_benchmark
 from helpers.runner.schema_utils import import_feature_module, open_runner_bus
 from helpers.runner.validate import CheckResult, run_validate
@@ -175,16 +181,38 @@ def _cmd_collect(args: argparse.Namespace, repo_root: Path) -> int:
     work_dir = repo_root / ".bench_work" / "runs" / args.run_id
     sf = work_dir / "run_state.json"
     jf = work_dir / "job.json"
-    if not sf.is_file() or not jf.is_file():
-        raise BenchError(f"Missing run_state.json or job.json under {work_dir}")
-    state = read_json(sf)
+    if not jf.is_file():
+        raise BenchError(f"Missing job.json under {work_dir}")
     job = read_json(jf)
+    state = read_json(sf) if sf.is_file() else {}
+    has_cache = has_complete_collected_cache(job, work_dir)
+    if not sf.is_file() and not has_cache:
+        raise BenchError(
+            f"Missing run_state.json and complete raw cache under {work_dir}",
+            hint=f"Ensure raw outputs exist under {work_dir / 'collected'} before retrying.",
+        )
+
     bus_url = str(state.get("bus_url") or "")
-    if not bus_url:
-        raise BenchError(f"No bus_url recorded in {sf}")
-    bus = open_runner_bus(bus_url)
-    collected = collect_from_bus(bus, job, work_dir)
-    region = str(state.get("region") or "us-central1")
+    if not args.from_disk and bus_url:
+        try:
+            bus = open_runner_bus(bus_url)
+            download_run_raw_files(bus, job, work_dir)
+        except BenchError as exc:
+            if not has_complete_collected_cache(job, work_dir):
+                raise
+            print(
+                f"note: bus unavailable ({exc.message}); using raw files in {work_dir / 'collected'}.",
+                file=sys.stderr,
+            )
+    elif not has_cache:
+        raise BenchError(
+            f"Complete raw cache not found under {work_dir / 'collected'}",
+            hint="Cannot collect from disk without all trial markers and unit raw outputs.",
+        )
+
+    collected = normalize_collected_run(job, work_dir)
+    region = str(state.get("region") or ("local" if job["provider"] == "local" else "us-central1"))
+    zone = str(state.get("zone") or ("local" if job["provider"] == "local" else ""))
     provisioning = str(state.get("provisioning") or job["provider"])
     summary, timeseries, out_dir = finalize_run_outputs(
         repo_root,
@@ -194,9 +222,9 @@ def _cmd_collect(args: argparse.Namespace, repo_root: Path) -> int:
         environment={
             "provider": job["provider"],
             "region": region,
-            "zone": str(state.get("zone") or ""),
+            "zone": zone,
             "provisioning": provisioning,
-            "preemptions": 0,
+            "preemptions": int(state.get("preemptions") or 0),
             "epochs": collected.epochs,
         },
         render_reports=(job["provider"] == "local"),
@@ -205,6 +233,14 @@ def _cmd_collect(args: argparse.Namespace, repo_root: Path) -> int:
     if job["provider"] == "gcp" and job["profile"] == "full" and not job["git"]["dirty"]:
         reg_dir = register(repo_root, job, summary, timeseries, refresh_reports=True)
         print(f"registered: {reg_dir}")
+        if not args.no_commit:
+            sha = commit_registered_run(
+                repo_root,
+                str(job["benchmark"]["slug"]),
+                str(job["run_id"]),
+                push=bool(args.push),
+            )
+            print(f"committed: {sha[:8]}")
     return 0
 
 
@@ -306,8 +342,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_sweep.add_argument("--yes", action="store_true")
     p_sweep.add_argument("-v", "--verbose", action="store_true")
 
-    p_col = sub.add_parser("collect", help="Fetch results of a run whose bucket still exists.")
+    p_col = sub.add_parser("collect", help="Fetch or re-normalize run results from bus or collected cache.")
     p_col.add_argument("run_id")
+    p_col.add_argument("--from-disk", action="store_true", help="Normalize from local collected/ cache only")
+    p_col.add_argument("--no-commit", action="store_true", help="Skip automatic git commit after registration")
+    p_col.add_argument("--push", action="store_true", help="Push registered commit to remote")
     p_col.add_argument("-v", "--verbose", action="store_true")
 
     p_rep = sub.add_parser("report", help="Regenerate or check derived reports, charts, and index.")

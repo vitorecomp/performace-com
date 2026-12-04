@@ -132,6 +132,22 @@ class SuperviseResult:
 
 
 @dataclass(frozen=True)
+class DiagnosticsRequest:
+    """Inputs for collecting provider diagnostics before destroy."""
+
+    repo_root: Path
+    run_id: str
+    work_dir: Path
+    bus: Bus | None = None
+    project: str | None = None
+    region: str | None = None
+    zone: str | None = None
+    provision: ProvisionResult | None = None
+    hosts: dict[str, HostInstance] = field(default_factory=dict)
+    log: logging.Logger | None = None
+
+
+@dataclass(frozen=True)
 class DestroyRequest:
     """Inputs for tearing down run resources and auditing leftovers."""
 

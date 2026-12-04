@@ -250,3 +250,45 @@ def test_plan_cli_and_no_traceback_without_verbose(
     verb_err = capsys.readouterr().err
     assert "Traceback" in verb_err
     assert "RuntimeError: boom!" in verb_err
+
+
+def test_new_benchmark_validates_with_real_template_and_native_checks(tmp_path: Path) -> None:
+    import shutil
+    real_root = Path(__file__).resolve().parents[2]
+    (tmp_path / "specs").mkdir(parents=True)
+    shutil.copyfile(real_root / "specs" / "TEMPLATE.md", tmp_path / "specs" / "TEMPLATE.md")
+
+    assert cli.main(["new", "e2e-check"], repo_root=tmp_path) == 0
+    results, passed = run_validate(tmp_path, slug="e2e-check", no_terraform=True)
+    assert passed is True
+    by_id = {r.check_id: r for r in results}
+    assert by_id["spec.exists_and_headings"].status == "PASS"
+    assert by_id["readme.exists_and_block"].status == "PASS"
+    assert by_id["manifest.conformance.coverage"].status == "PASS"
+
+    # Also verify real terraform validate when terraform binary is available
+    if shutil.which("terraform") is not None and (real_root / "helpers" / "infra" / "vm-pair").is_dir():
+        shutil.copytree(
+            real_root / "helpers" / "infra",
+            tmp_path / "helpers" / "infra",
+            ignore=shutil.ignore_patterns(".terraform"),
+        )
+        res_tf, passed_tf = run_validate(tmp_path, slug="e2e-check", no_terraform=False)
+        assert passed_tf is True
+        assert {r.check_id: r for r in res_tf}["terraform.validate"].status == "PASS"
+
+    # Switch to native execution: validates build.sh and run.sh instead of Dockerfile
+    bdir = tmp_path / "benchmarks" / "e2e-check"
+    byaml = yaml.safe_load((bdir / "benchmark.yaml").read_text(encoding="utf-8"))
+    byaml["sut"]["execution"] = "native"
+    (bdir / "benchmark.yaml").write_text(yaml.safe_dump(byaml, sort_keys=False), encoding="utf-8")
+    res_missing_sh, passed_missing_sh = run_validate(tmp_path, slug="e2e-check", no_terraform=True)
+    assert passed_missing_sh is False
+    assert {r.check_id: r for r in res_missing_sh}["manifest.candidates.sources"].status == "FAIL"
+
+    for c in ("cand-a", "cand-b"):
+        (bdir / "sut" / c / "build.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        (bdir / "sut" / c / "run.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    res_native, passed_native = run_validate(tmp_path, slug="e2e-check", no_terraform=True)
+    assert passed_native is True
+    assert "manifest.candidates.base_images" not in {r.check_id for r in res_native}

@@ -8,8 +8,6 @@ from pathlib import Path
 import time
 from typing import Any, Callable
 
-from helpers.common.bus import Bus
-from helpers.common.errors import BenchError, BusTimeout
 from helpers.agent.common import (
     AgentFatalError,
     AgentLog,
@@ -24,6 +22,8 @@ from helpers.agent.common import (
 )
 from helpers.agent.conformance import run_conformance
 from helpers.agent.containers import ContainerRuntime
+from helpers.common.bus import Bus
+from helpers.common.errors import BenchError, BusTimeout
 
 
 @dataclass(frozen=True)
@@ -67,8 +67,7 @@ def _wait_for_bus_object(
 def _group_units_by_trial(job: dict[str, Any]) -> list[tuple[int, list[dict[str, Any]]]]:
     grouped: dict[int, list[dict[str, Any]]] = {}
     for unit in job["units"]:
-        trial = int(unit["trial"])
-        grouped.setdefault(trial, []).append(unit)
+        grouped.setdefault(int(unit["trial"]), []).append(unit)
     return [(trial, grouped[trial]) for trial in sorted(grouped)]
 
 
@@ -105,15 +104,11 @@ def run_loadgen(
     ports_cfg = net_cfg.get("ports") or {}
     images = job.get("images") or {}
     limits = job.get("limits") or {}
+    has_deps = bool(job.get("dependencies"))
 
     agent_log = AgentLog(bus, role="loadgen", epoch=epoch, log_path=work_dir / f"loadgen-e{epoch}.log")
     hb = HeartbeatWriter(
-        bus,
-        role="loadgen",
-        epoch=epoch,
-        interval_s=cfg.heartbeat_s,
-        monotonic_fn=cfg.monotonic_fn,
-        logger=agent_log.logger,
+        bus, role="loadgen", epoch=epoch, interval_s=cfg.heartbeat_s, monotonic_fn=cfg.monotonic_fn, logger=agent_log.logger
     )
     rt = runtime or ContainerRuntime(run_id, role="loadgen", log=agent_log.logger)
 
@@ -121,8 +116,10 @@ def run_loadgen(
     ne_handle = None
     prom_handle = None
     seq = 1
+    dep_seq = 1
     active_unit: tuple[str, str] | None = None
     sut_shutdown_done = False
+    dep_shutdown_done = not has_deps
 
     def enter_phase(next_phase: str, *, unit_id: str | None = None, detail: str | None = None) -> None:
         nonlocal phase
@@ -132,50 +129,51 @@ def run_loadgen(
         agent_log.upload()
 
     def send_cmd_and_wait(
-        verb: str,
-        *,
-        candidate: str | None,
-        unit_id: str | None,
-        timeout_s: float,
+        verb: str, *, candidate: str | None, unit_id: str | None, timeout_s: float
     ) -> dict[str, Any]:
         nonlocal seq
         cur_seq = seq
         seq += 1
-        cmd_key = f"cmd/e{epoch}/{cur_seq:06d}.json"
-        ack_key = f"ack/e{epoch}/{cur_seq:06d}.json"
         bus.put_json(
-            cmd_key,
+            f"cmd/e{epoch}/{cur_seq:06d}.json",
             {"seq": cur_seq, "verb": verb, "candidate": candidate, "unit_id": unit_id},
         )
         return _wait_for_bus_object(
-            bus,
-            ack_key,
-            epoch=epoch,
-            timeout_s=timeout_s,
-            phase=phase,
-            unit_id=unit_id,
-            hb=hb,
-            config=cfg,
+            bus, f"ack/e{epoch}/{cur_seq:06d}.json", epoch=epoch, timeout_s=timeout_s,
+            phase=phase, unit_id=unit_id, hb=hb, config=cfg,
         )
 
-    def best_effort_stop_sut() -> None:
-        nonlocal active_unit, sut_shutdown_done
-        if sut_shutdown_done:
-            return
+    def send_dep_cmd_and_wait(verb: str, *, unit_id: str | None, timeout_s: float) -> dict[str, Any]:
+        nonlocal dep_seq
+        cur_seq = dep_seq
+        dep_seq += 1
+        bus.put_json(f"cmd/e{epoch}/dep-{cur_seq:06d}.json", {"seq": cur_seq, "verb": verb, "unit_id": unit_id})
+        return _wait_for_bus_object(
+            bus, f"ack/e{epoch}/dep-{cur_seq:06d}.json", epoch=epoch, timeout_s=timeout_s,
+            phase=phase, unit_id=unit_id, hb=hb, config=cfg,
+        )
+
+    def best_effort_stop_peers() -> None:
+        nonlocal active_unit, sut_shutdown_done, dep_shutdown_done
         try:
             if bus.exists("status/failed.json"):
                 active_unit = None
                 return
-            if active_unit is not None:
-                cand_name, uid = active_unit
-                active_unit = None
-                send_cmd_and_wait("stop", candidate=cand_name, unit_id=uid, timeout_s=15.0)
-            send_cmd_and_wait("shutdown", candidate=None, unit_id=None, timeout_s=15.0)
-            sut_shutdown_done = True
+            if not sut_shutdown_done:
+                if active_unit is not None:
+                    cand_name, uid = active_unit
+                    active_unit = None
+                    send_cmd_and_wait("stop", candidate=cand_name, unit_id=uid, timeout_s=15.0)
+                send_cmd_and_wait("shutdown", candidate=None, unit_id=None, timeout_s=15.0)
+                sut_shutdown_done = True
+            if not dep_shutdown_done:
+                send_dep_cmd_and_wait("shutdown", unit_id=None, timeout_s=15.0)
+                dep_shutdown_done = True
         except Exception:
             pass
 
     try:
+        hb.start()
         enter_phase("prepare-host")
         host_tuning = svc.prepare_host(provider, log=agent_log.logger)
         facts = svc.collect_host_facts(provider, rt.version(), host_tuning)
@@ -184,28 +182,21 @@ def run_loadgen(
         enter_phase("tools")
         ne_port = 0 if net_mode == "published" else int(ports_cfg.get("node_exporter", 9100))
         ne_handle = svc.start_node_exporter(
-            run_id=run_id,
-            role="loadgen",
-            port=ne_port,
-            provider=provider,
-            image=images.get("node_exporter"),
-            runtime=rt,
+            run_id=run_id, role="loadgen", port=ne_port, provider=provider,
+            image=images.get("node_exporter"), runtime=rt,
         )
         svc.ensure_driver_images(job, rt)
 
         enter_phase("wait-sut")
-        ready_timeout = cfg.ready_timeout_s
-        if ready_timeout is None:
-            ready_timeout = max(600.0, float(limits.get("run_timeout_s", 5400)))
+        ready_timeout = cfg.ready_timeout_s or max(600.0, float(limits.get("run_timeout_s", 5400)))
+        if has_deps:
+            _wait_for_bus_object(
+                bus, f"dependency/ready-e{epoch}.json", epoch=epoch, timeout_s=ready_timeout,
+                phase="wait-sut", unit_id=None, hb=hb, config=cfg,
+            )
         sut_ready = _wait_for_bus_object(
-            bus,
-            f"sut/ready-e{epoch}.json",
-            epoch=epoch,
-            timeout_s=ready_timeout,
-            phase="wait-sut",
-            unit_id=None,
-            hb=hb,
-            config=cfg,
+            bus, f"sut/ready-e{epoch}.json", epoch=epoch, timeout_s=ready_timeout,
+            phase="wait-sut", unit_id=None, hb=hb, config=cfg,
         )
         sut_facts = bus.get_json(f"hosts/e{epoch}/sut.json") or {}
         sut_instance_id = str(sut_ready.get("sut_instance_id") or sut_facts.get("instance_id") or "unknown")
@@ -221,14 +212,8 @@ def run_loadgen(
             "loadgen_node": f"{ne_handle.host}:{ne_handle.port}",
         }
         prom_handle = svc.start_prometheus(
-            run_id=run_id,
-            work_dir=work_dir,
-            targets=targets,
-            port=prom_port,
-            provider=provider,
-            scrape_interval_s=2,
-            image=images.get("prometheus"),
-            runtime=rt,
+            run_id=run_id, work_dir=work_dir, targets=targets, port=prom_port,
+            provider=provider, scrape_interval_s=2, image=images.get("prometheus"), runtime=rt,
         )
 
         enter_phase("trials")
@@ -254,6 +239,14 @@ def run_loadgen(
 
                 hb.maybe_beat("trials", unit_id=unit_id, detail=f"trial={trial}", force=True)
 
+                if has_deps:
+                    dep_ack = send_dep_cmd_and_wait("reset", unit_id=unit_id, timeout_s=ack_timeout)
+                    if not dep_ack.get("ok"):
+                        raise AgentFatalError(
+                            f"Dependency reset failed for {unit_id}: {dep_ack.get('error')}",
+                            phase="reset",
+                        )
+
                 start_ack = send_cmd_and_wait("start", candidate=cand_name, unit_id=unit_id, timeout_s=ack_timeout)
                 if not start_ack.get("ok"):
                     raise AgentFatalError(
@@ -273,28 +266,26 @@ def run_loadgen(
                     target_port,
                     list(job.get("conformance") or []),
                     scenario_request=scenario.get("request"),
+                    run_id=run_id,
                 )
                 if not conf_report.ok:
-                    best_effort_stop_sut()
-                    raise AgentFatalError(
-                        f"Conformance failed for {unit_id}: {conf_report.error}",
-                        phase="conformance",
-                    )
+                    best_effort_stop_peers()
+                    raise AgentFatalError(f"Conformance failed for {unit_id}: {conf_report.error}", phase="conformance")
 
+                idle_started_ts = time.time()
                 sleep_with_heartbeat(
                     float(scenario.get("idle_sample_s", 0)),
-                    hb,
-                    phase="idle_sample",
-                    unit_id=unit_id,
-                    sleep_fn=cfg.sleep_fn,
-                    monotonic_fn=cfg.monotonic_fn,
+                    hb, phase="idle_sample", unit_id=unit_id,
+                    sleep_fn=cfg.sleep_fn, monotonic_fn=cfg.monotonic_fn,
                 )
+                idle_finished_ts = time.time()
 
                 if cfg.monotonic_fn() >= unit_deadline:
-                    best_effort_stop_sut()
+                    best_effort_stop_peers()
                     raise AgentFatalError(f"Unit {unit_id} exceeded unit_timeout_s ({unit_timeout_s}s)", phase="load")
 
                 load_started_at = utc_now_iso()
+                hb.set_state("load", unit_id=unit_id)
                 driver_dir = work_dir / "units" / f"e{epoch}" / unit_id / "driver"
                 driver_dir.mkdir(parents=True, exist_ok=True)
                 driver_dir.chmod(0o777)
@@ -302,19 +293,15 @@ def run_loadgen(
                     svc.run_driver(scenario, target, driver_dir, job=job, runtime=rt)
                     svc.validate_driver_output(driver_dir)
                 except Exception as exc:
-                    best_effort_stop_sut()
+                    best_effort_stop_peers()
                     raise AgentFatalError(f"Load driver failed for {unit_id}: {exc}", phase="load") from exc
 
                 bus.put_file(f"units/e{epoch}/{unit_id}/driver/summary.json", driver_dir / "summary.json")
                 bus.put_file(f"units/e{epoch}/{unit_id}/driver/intervals.jsonl", driver_dir / "intervals.jsonl")
 
                 sleep_with_heartbeat(
-                    cfg.scrape_settle_s,
-                    hb,
-                    phase="samples",
-                    unit_id=unit_id,
-                    sleep_fn=cfg.sleep_fn,
-                    monotonic_fn=cfg.monotonic_fn,
+                    cfg.scrape_settle_s, hb, phase="samples", unit_id=unit_id,
+                    sleep_fn=cfg.sleep_fn, monotonic_fn=cfg.monotonic_fn,
                 )
                 sample_end_ts = time.time()
                 host_raw = svc.collect_host_samples(prom_handle.url, sample_start_ts, sample_end_ts)
@@ -323,13 +310,12 @@ def run_loadgen(
                 active_unit = None
                 stop_ack = send_cmd_and_wait("stop", candidate=cand_name, unit_id=unit_id, timeout_s=ack_timeout)
                 if not stop_ack.get("ok"):
-                    raise AgentFatalError(
-                        f"SUT stop failed for {unit_id}: {stop_ack.get('error')}",
-                        phase="stop",
-                    )
+                    raise AgentFatalError(f"SUT stop failed for {unit_id}: {stop_ack.get('error')}", phase="stop")
 
                 finished_at = utc_now_iso()
-                sample_dict = response_sample.to_dict() if response_sample is not None else _read_driver_response_sample(driver_dir)
+                sample_dict = (
+                    response_sample.to_dict() if response_sample is not None else _read_driver_response_sample(driver_dir)
+                )
                 unit_doc = {
                     "unit_id": unit_id,
                     "trial": trial,
@@ -340,6 +326,8 @@ def run_loadgen(
                     "started_at": unit_started_at,
                     "finished_at": finished_at,
                     "load_started_at": load_started_at,
+                    "idle_started_ts": idle_started_ts,
+                    "idle_finished_ts": idle_finished_ts,
                     "conformance": conf_report.to_dict(),
                     "response_sample": sample_dict,
                     "start": {
@@ -360,11 +348,8 @@ def run_loadgen(
 
                 sleep_with_heartbeat(
                     float(scenario.get("cooldown_s", 0)),
-                    hb,
-                    phase="cooldown",
-                    unit_id=unit_id,
-                    sleep_fn=cfg.sleep_fn,
-                    monotonic_fn=cfg.monotonic_fn,
+                    hb, phase="cooldown", unit_id=unit_id,
+                    sleep_fn=cfg.sleep_fn, monotonic_fn=cfg.monotonic_fn,
                 )
 
             bus.put_json(
@@ -382,6 +367,12 @@ def run_loadgen(
         sut_shutdown_done = True
         if not shutdown_ack.get("ok"):
             raise AgentFatalError(f"SUT shutdown failed: {shutdown_ack.get('error')}", phase="shutdown")
+
+        if has_deps:
+            dep_shutdown_ack = send_dep_cmd_and_wait("shutdown", unit_id=None, timeout_s=ack_timeout)
+            dep_shutdown_done = True
+            if not dep_shutdown_ack.get("ok"):
+                raise AgentFatalError(f"Dependency shutdown failed: {dep_shutdown_ack.get('error')}", phase="shutdown")
 
         if prom_handle is not None:
             svc.stop_prometheus(prom_handle)
@@ -404,16 +395,18 @@ def run_loadgen(
     except AgentFatalError as exc:
         err_phase = exc.phase or phase
         agent_log.logger.error("Fatal error in phase %s: %s", err_phase, exc)
-        best_effort_stop_sut()
-        tail = exc.log_tail or agent_log.tail()
-        write_failed_status(bus, role="loadgen", epoch=epoch, phase=err_phase, error=str(exc), log_tail=tail)
+        best_effort_stop_peers()
+        write_failed_status(
+            bus, role="loadgen", epoch=epoch, phase=err_phase, error=str(exc), log_tail=exc.log_tail or agent_log.tail()
+        )
         return 1
     except (BenchError, Exception) as exc:
         agent_log.logger.exception("Unhandled error in phase %s: %s", phase, exc)
-        best_effort_stop_sut()
+        best_effort_stop_peers()
         write_failed_status(bus, role="loadgen", epoch=epoch, phase=phase, error=str(exc), log_tail=agent_log.tail())
         return 1
     finally:
+        hb.stop()
         if prom_handle is not None:
             try:
                 svc.stop_prometheus(prom_handle)

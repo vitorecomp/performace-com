@@ -15,6 +15,8 @@ from helpers.runner.manifest import (
 )
 from helpers.runner.schema_utils import find_latest_pricing, lookup_hourly_price
 
+BOOT_AND_BUILD_ALLOWANCE_S = 300.0
+
 
 def build_plan(
     repo_root: Path,
@@ -53,6 +55,7 @@ def build_plan(
         for idx, u in enumerate(job["units"], start=1)
     ]
     total_load_s = sum(u["duration_s"] for u in unit_rows)
+    total_est_s = total_load_s + BOOT_AND_BUILD_ALLOWANCE_S
     provisioning = "on_demand" if on_demand else "spot"
 
     pricing_path = find_latest_pricing(repo_root)
@@ -73,7 +76,7 @@ def build_plan(
     est_cost_usd: float | None = None
     if hourly_by_role and all(v is not None for v in hourly_by_role.values()):
         total_hourly = round(sum(float(v) for v in hourly_by_role.values() if v is not None), 6)
-        est_cost_usd = round(total_hourly * (total_load_s / 3600.0), 4)
+        est_cost_usd = round(total_hourly * (total_est_s / 3600.0), 4)
 
     return {
         "slug": bm.slug,
@@ -85,6 +88,8 @@ def build_plan(
         "topology": bm.topology,
         "units": unit_rows,
         "estimated_load_duration_s": round(total_load_s, 2),
+        "boot_and_build_allowance_s": BOOT_AND_BUILD_ALLOWANCE_S,
+        "estimated_total_duration_s": round(total_est_s, 2),
         "pricing": {
             "snapshot": pricing_snapshot,
             "basis": "compute list price, disks and network not included",
@@ -111,15 +116,19 @@ def format_plan(plan: dict[str, Any]) -> str:
         lines.append(
             f"  {u['index']:>2}. {u['unit_id']}  (trial {u['trial']}, {u['scenario']}, {u['candidate']}, ~{u['duration_s']:.1f}s)"
         )
+    allowance_s = float(plan.get("boot_and_build_allowance_s", BOOT_AND_BUILD_ALLOWANCE_S))
+    total_s = float(plan.get("estimated_total_duration_s", plan["estimated_load_duration_s"] + allowance_s))
     lines.append(
-        f"Estimated measured+cooldown duration: {plan['estimated_load_duration_s']:.1f}s "
-        f"({plan['estimated_load_duration_s'] / 60.0:.1f} min, excluding VM boot/build)"
+        f"Estimated duration: {plan['estimated_load_duration_s']:.1f}s ({plan['estimated_load_duration_s'] / 60.0:.1f} min) "
+        f"measured+cooldown + {allowance_s:.0f}s ({allowance_s / 60.0:.1f} min) boot/build allowance "
+        f"= {total_s:.1f}s ({total_s / 60.0:.1f} min)"
     )
     pricing = plan["pricing"]
     if pricing["estimated_cost_usd"] is not None:
         lines.append(
             f"Estimated compute cost: ${pricing['estimated_cost_usd']:.4f} USD "
-            f"(${pricing['total_hourly_usd']:.4f}/hr; snapshot: {pricing['snapshot']}; {pricing['basis']})"
+            f"(${pricing['total_hourly_usd']:.4f}/hr incl. {allowance_s / 60.0:.1f} min boot/build allowance; "
+            f"snapshot: {pricing['snapshot']}; {pricing['basis']})"
         )
     else:
         snap_note = pricing["snapshot"] or "none found"

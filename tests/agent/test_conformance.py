@@ -153,3 +153,21 @@ def test_conformance_detects_mismatches_and_bool_vs_int(http_server: tuple[str, 
     assert report4.ok is False
     assert len(report4.checks) == 2
     assert all(not c.ok for c in report4.checks)
+
+
+def test_conformance_tcp_timeout_names_firewall_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    def raise_timeout(*args, **kwargs):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr("helpers.agent.conformance._send_http", raise_timeout)
+    report, sample = run_conformance(
+        "10.128.0.5",
+        8080,
+        [{"name": "hello", "request": {"method": "GET", "path": "/hello"}, "expect": {"status": 200}}],
+        run_id="20261204-010000-abc1234",
+    )
+    assert report.ok is False
+    assert sample is None
+    err = report.error or ""
+    assert "network path is blocked" in err
+    assert "perfbench-20261204-010000-abc1234-loadgen-to-sut" in err
