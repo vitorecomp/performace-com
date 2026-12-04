@@ -1,3 +1,28 @@
-#ide file
-.idea
-.vscode
+# working state of the runner (run folders, Terraform state, logs, downloads)
+.bench_work/
+# built site
+_site/
+# local settings: never commit project ids or secrets
+.env
+.env.*
+!.env.example
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.egg-info/
+# Rust
+target/
+# Zig
+zig-cache/
+.zig-cache/
+zig-out/
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+# editors
+.idea/
+.vscode/

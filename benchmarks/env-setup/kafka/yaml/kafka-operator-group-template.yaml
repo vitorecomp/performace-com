@@ -1,8 +1,0 @@
-apiVersion: operators.coreos.com/v1
-kind: OperatorGroup
-metadata:
-  name: kafka-operator-group
-  namespace: kafka
-spec:
-  targetNamespaces:
-  - kafka
